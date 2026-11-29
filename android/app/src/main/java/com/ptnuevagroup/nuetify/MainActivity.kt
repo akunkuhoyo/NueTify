@@ -50,7 +50,7 @@ import android.provider.Settings
 import java.net.HttpURLConnection
 import java.net.URL
 import java.io.OutputStreamWriter
-
+import java.util.concurrent.ConcurrentHashMap
 class BackgroundWebView(context: Context) : WebView(context) {
     override fun onWindowVisibilityChanged(visibility: Int) {
        super.onWindowVisibilityChanged(View.VISIBLE)
@@ -77,6 +77,22 @@ class MainActivity : AppCompatActivity() {
     private var desiredBassBoostEnabled = false
     private var desiredLoudnessEnabled = false
     private val eqExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private data class CapturedAudioStream(val cleanUrl: String, val mimeType: String, val clen: Long, val headers: Map<String, String>, val capturedAt: Long)
+    @Volatile private var activeVideoId: String = ""
+private val capturedAudioMap = ConcurrentHashMap<String, CapturedAudioStream>()
+private fun stripPlaybackParams(rawUrl: String): String {
+        val uri = Uri.parse(rawUrl)
+        val excluded = setOf("range", "rn", "rbuf", "ump", "srfvp", "alr")
+        val builder = uri.buildUpon().clearQuery()
+        for (name in uri.queryParameterNames) {
+            if (name.lowercase() !in excluded) {
+                for (value in uri.getQueryParameters(name)) {
+                    builder.appendQueryParameter(name, value)
+                }
+            }
+        }
+        return builder.build().toString()
+}
 
     private fun getInstalledAppVersion(): String {
         return try {
@@ -196,6 +212,44 @@ class MainActivity : AppCompatActivity() {
                                     ),
                                     FileInputStream(file)
                                 )
+                            }
+                        }
+                    }
+                    val reqUri = request?.url
+                    if (reqUri != null) {
+                        val host = (reqUri.host ?: "").lowercase()
+                        val path = (reqUri.path ?: "").lowercase()
+                        if (host.contains("googlevideo.com") && path.contains("videoplayback")) {
+                            val mimeParam = (reqUri.getQueryParameter("mime") ?: "").lowercase()
+                            val itag = reqUri.getQueryParameter("itag") ?: ""
+                            val vid = activeVideoId
+                            if ((mimeParam.startsWith("audio/") || itag in listOf("140", "139", "251", "250", "249")) && vid.isNotEmpty()) {
+                                val clen = reqUri.getQueryParameter("clen")?.toLongOrNull() ?: 0L
+                                val resolvedMime = if (itag == "140" || itag == "139" || mimeParam.contains("mp4")) "audio/mp4" else "audio/webm"
+                                val cleanUrl = stripPlaybackParams(reqUri.toString())
+                                val headers = mutableMapOf<String, String>()
+                                request.requestHeaders?.forEach { (k, v) ->
+                                    if (k.equals("User-Agent", true) ||
+                                        k.equals("Origin", true) ||
+                                        k.equals("Referer", true) ||
+                                        k.equals("Cookie", true)
+                                    ) {
+                                        headers[k] = v
+                                    }
+                                }
+                                val existing = capturedAudioMap[vid]
+                                val shouldStore = existing == null ||
+                                    (resolvedMime == "audio/mp4" && existing.mimeType != "audio/mp4") ||
+                                    (resolvedMime == existing.mimeType && clen >= existing.clen)
+                                if (shouldStore) {
+                                    capturedAudioMap[vid] = CapturedAudioStream(
+                                        cleanUrl = cleanUrl,
+                                        mimeType = resolvedMime,
+                                        clen = clen,
+                                        headers = headers,
+                                        capturedAt = System.currentTimeMillis()
+                                    )
+                                }
                             }
                         }
                     }
@@ -556,7 +610,12 @@ return true
     }
 
     private data class AudioCandidate(val url: String, val mimeType: String, val userAgent: String, val source: String)
-    inner class NativeBridge {
+    inner class NativeBridge { 
+        @JavascriptInterface
+        fun setActiveVideoId(videoId: String) {
+            activeVideoId = videoId.trim()
+        }
+
         @JavascriptInterface
         fun getOfflineTracks(): String {
             return try {
@@ -955,8 +1014,94 @@ return true
                     }
                     return false
                 }
+                notifyProgress(2, "downloading", "Mencari sumber audio...")
+                var downloadSucceeded = false
+                var captured = capturedAudioMap[videoId]
+                if (captured == null) {
+                    for (attempt in 0 until 5) {
+                        Thread.sleep(500L)
+                        captured = capturedAudioMap[videoId]
+                        if (captured != null) break
+                    }
+                }
+                if (captured != null) {
+                    try {
+                        val liveExt = if (captured.mimeType.contains("webm", ignoreCase = true)) "webm" else "m4a"
+                        val liveAudioDir = File(filesDir, "offline_audio").apply { mkdirs() }
+                        val internalFile = File(liveAudioDir, "$safeId.$liveExt")
+                        val chunkSize = 512L * 1024L
+                        val totalLen = captured.clen
+                        val estTotal = if (totalLen > 0L) totalLen else maxOf(2_500_000L, durationSec.toLong() * 18_000L)
+                        var offset = 0L
+                        var lastPct = 10
+                        var lastNotifyMs = 0L
+                        notifyProgress(10, "downloading", "Mengunduh audio...")
+                        java.io.FileOutputStream(internalFile).use { output ->
+                            val buf = ByteArray(16384)
+                            while (totalLen <= 0L || offset < totalLen) {
+                                val end = if (totalLen > 0L) minOf(offset + chunkSize - 1L, totalLen - 1L) else (offset + chunkSize - 1L)
+                                val sep = if (captured.cleanUrl.contains("?")) "&" else "?"
+                                val chunkUrl = "${captured.cleanUrl}${sep}range=$offset-$end"
+                                val conn = (URL(chunkUrl).openConnection() as HttpURLConnection).apply {
+                                    requestMethod = "GET"
+                                    connectTimeout = 15000
+                                    readTimeout = 20000
+                                    instanceFollowRedirects = true
+                                    captured.headers.forEach { (k, v) -> setRequestProperty(k, v) }
+                                    setRequestProperty("Accept", "*/*")
+                                    setRequestProperty("Accept-Encoding", "identity")
+                                }
+                                try {
+                                    val code = conn.responseCode
+                                    if (code == 416) {
+                                        break
+                                    }
+                                    if (code !in 200..299) {
+                                        errors.add("live:$code")
+                                        break
+                                    }
+                                    var chunkBytes = 0L
+                                    conn.inputStream.use { input ->
+                                        while (true) {
+                                            val read = input.read(buf)
+                                            if (read == -1) break
+                                            output.write(buf, 0, read)
+                                            chunkBytes += read
+                                            offset += read
+                                            val pct = (10 + ((offset * 82L) / estTotal).toInt()).coerceIn(10, 92)
+                                            val now = System.currentTimeMillis()
+                                            if (pct != lastPct && (pct - lastPct >= 2 || now - lastNotifyMs >= 200L || pct == 92)) {
+                                                lastPct = pct
+                                                lastNotifyMs = now
+                                                notifyProgress(pct, "downloading", "Mengunduh... $pct%")
+                                            }
+                                        }
+                                    }
+                                    if (chunkBytes == 0L) {
+                                        break
+                                    }
+                                } finally {
+                                    conn.disconnect()
+                                }
+                            }
+                            output.flush()
+                        }
+                        if (internalFile.exists() && internalFile.length() > 10_000L) {
+                            downloadedExt = liveExt
+                            downloadedFile = internalFile
+                            downloadSucceeded = true
+                        } else {
+                            internalFile.delete()
+                            errors.add("live:small")
+                        }
+                    } catch (e: Exception) {
+                        errors.add("live:${e.javaClass.simpleName}")
+                    }
+                }
+                var downloadSuccess = downloadSucceeded
+                if (!downloadSuccess) {
 
-                var downloadSuccess = tryDownloadList(extractInnertubeCandidates(videoId))
+                downloadSuccess = tryDownloadList(extractInnertubeCandidates(videoId))
                 if (!downloadSuccess) {
                     val proxyUrl = "https://" + "nuetify.vercel.app/api/music/download?videoId=" +
                         URLEncoder.encode(videoId, "UTF-8") +
@@ -966,7 +1111,11 @@ return true
                         AudioCandidate(proxyUrl, "audio/mp4", chromeUa, "proxy")
                     downloadSuccess = tryDownloadList(fallbackCandidates)
                 }
+                }
                 if (!downloadSuccess || downloadedFile == null) {
+                    if (captured == null) {
+                        throw IllegalStateException("Putar lagu ini 1-2 detik dulu lalu klik Download")
+                    }
                     throw IllegalStateException("Gagal mengunduh (${errors.take(4).joinToString(", ")})")
                 }
                 val ext = downloadedExt
