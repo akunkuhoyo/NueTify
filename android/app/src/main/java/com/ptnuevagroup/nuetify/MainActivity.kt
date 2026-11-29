@@ -49,6 +49,7 @@ import java.io.FileOutputStream
 import android.provider.Settings
 import java.net.HttpURLConnection
 import java.net.URL
+import java.io.OutputStreamWriter
 
 class BackgroundWebView(context: Context) : WebView(context) {
     override fun onWindowVisibilityChanged(visibility: Int) {
@@ -604,6 +605,68 @@ return true
                 false
             }
         }
+        private fun extractDirectAudioStream(videoId: String): Pair<String, String>? {
+val endpoint = "https://" + "www.youtube.com/youtubei/v1/player?prettyPrint=false"
+val clients = listOf(
+mapOf("name" to "ANDROID_VR", "version" to "1.60.19", "ua" to "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip", "sdk" to 32),
+mapOf("name" to "IOS", "version" to "19.45.4", "ua" to "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)", "model" to "iPhone16,2"),
+mapOf("name" to "ANDROID", "version" to "19.45.38", "ua" to "com.google.android.youtube/19.45.38 (Linux; U; Android 14) gzip", "sdk" to 34)
+)
+for (c in clients) {
+try {
+val cName = c["name"] as String
+val cVer = c["version"] as String
+val cUa = c["ua"] as String
+val clientJson = JSONObject().apply {
+put("clientName", cName)
+put("clientVersion", cVer)
+put("hl", "en")
+put("gl", "US")
+(c["sdk"] as? Int)?.let { put("androidSdkVersion", it) }
+(c["model"] as? String)?.let { put("deviceModel", it) }
+}
+val payload = JSONObject().apply {
+put("videoId", videoId)
+put("context", JSONObject().put("client", clientJson))
+put("contentCheckOk", true)
+put("racyCheckOk", true)
+}.toString()
+val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+requestMethod = "POST"
+connectTimeout = 15000
+readTimeout = 15000
+doOutput = true
+setRequestProperty("Content-Type", "application/json")
+setRequestProperty("User-Agent", cUa)
+}
+OutputStreamWriter(conn.outputStream, "UTF-8").use { it.write(payload) }
+if (conn.responseCode !in 200..299) {
+conn.disconnect()
+continue
+}
+val respText = conn.inputStream.bufferedReader().use { it.readText() }
+conn.disconnect()
+val streamingData = JSONObject(respText).optJSONObject("streamingData") ?: continue
+val candidates = mutableListOf<Triple<String, String, Int>>()
+for (arrKey in listOf("adaptiveFormats", "formats")) {
+val arr = streamingData.optJSONArray(arrKey) ?: continue
+for (i in 0 until arr.length()) {
+val f = arr.optJSONObject(i) ?: continue
+val u = f.optString("url", "")
+val m = f.optString("mimeType", "")
+if (u.isNotEmpty() && m.startsWith("audio/")) {
+candidates.add(Triple(u, m.substringBefore(";").trim(), f.optInt("bitrate", 0)))
+}
+}
+}
+val bestMp4 = candidates.filter { it.second.startsWith("audio/mp4") }.maxByOrNull { it.third }
+val bestWebm = candidates.filter { it.second.startsWith("audio/webm") }.maxByOrNull { it.third }
+val chosen = bestMp4 ?: bestWebm ?: candidates.maxByOrNull { it.third }
+if (chosen != null) return Pair(chosen.first, chosen.second)
+} catch (_: Throwable) {}
+}
+return null
+}
 
         @JavascriptInterface
         fun downloadTrack(
@@ -632,16 +695,16 @@ return true
                         notifyProgress(0, "error", "Gagal mengunduh lagu")
                         return@Thread
                     }
-                    notifyProgress(2, "downloading", "Menghubungi server...")
-                    val downloadUrl = "https://" + "nuetify.vercel.app/api/music/download?videoId=" +
-                        URLEncoder.encode(videoId, "UTF-8") +
-                        "&title=" + URLEncoder.encode(title, "UTF-8") +
-                        "&artist=" + URLEncoder.encode(artist, "UTF-8")
+                  notifyProgress(2, "downloading", "Mencari sumber audio...")
+val directStream = extractDirectAudioStream(videoId)
+val downloadUrl = directStream?.first ?: ("https://" + "nuetify.vercel.app/api/music/download?videoId=" + URLEncoder.encode(videoId, "UTF-8") + "&title=" + URLEncoder.encode(title, "UTF-8") + "&artist=" + URLEncoder.encode(artist, "UTF-8"))
+notifyProgress(8, "downloading", "Mengunduh audio...")
                     val conn = (java.net.URL(downloadUrl).openConnection() as java.net.HttpURLConnection).apply {
                         connectTimeout = 20000
                         readTimeout = 60000
                         instanceFollowRedirects = true
                         requestMethod = "GET"
+setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
                     }
                     val code = conn.responseCode
                     if (code !in 200..299) {
@@ -649,9 +712,10 @@ return true
                         notifyProgress(0, "error", "Gagal mengunduh lagu")
                         return@Thread
                     }
-                    val contentType = conn.contentType ?: ""
-                    val ext = if (contentType.contains("webm", ignoreCase = true)) "webm" else "m4a"
-                    val totalBytes = conn.contentLengthLong
+                  val contentType = (conn.contentType ?: "").ifBlank { directStream?.second ?: "" }
+val ext = if (contentType.contains("webm", ignoreCase = true)) "webm" else "m4a"
+val rawLen = conn.contentLengthLong.let { if (it > 0L) it else conn.contentLength.toLong() }
+val totalBytes = if (rawLen > 0L) rawLen else maxOf(2_500_000L, durationSec.toLong() * 18_000L)
                     val audioDir = File(filesDir, "offline_audio").apply { mkdirs() }
                     val targetFile = File(audioDir, "$safeId.$ext")
                     internalFile = targetFile
@@ -660,32 +724,31 @@ return true
                         java.io.FileOutputStream(targetFile).use { output ->
                             val buf = ByteArray(16384)
                             var downloaded = 0L
-                            var lastPct = -1
-                            while (true) {
-                                val read = input.read(buf)
-                                if (read == -1) break
-                                output.write(buf, 0, read)
-                                downloaded += read
-                                val pct = if (totalBytes > 0L) {
-                                    (5 + ((downloaded * 87L) / totalBytes).toInt()).coerceIn(5, 92)
-                                } else {
-                                    50
-                                }
-                                if (pct != lastPct && (pct - lastPct >= 3 || pct == 92)) {
-                                    lastPct = pct
-                                    notifyProgress(pct, "downloading", "Mengunduh...")
-                                }
+                          var lastPct = 8
+var lastNotifyMs = 0L
+while (true) {
+val read = input.read(buf)
+if (read == -1) break
+output.write(buf, 0, read)
+downloaded += read
+val pct = (8 + ((downloaded * 84L) / totalBytes).toInt()).coerceIn(8, 92)
+val now = System.currentTimeMillis()
+if (pct != lastPct && (pct - lastPct >= 2 || now - lastNotifyMs >= 200L || pct == 92)) {
+lastPct = pct
+lastNotifyMs = now
+notifyProgress(pct, "downloading", "Mengunduh... $pct%")
+}
                             }
                             output.flush()
                         }
                     }
                     conn.disconnect()
 
-                    if (!targetFile.exists() || targetFile.length() <= 0L) {
-                        targetFile.delete()
-                        notifyProgress(0, "error", "Gagal mengunduh lagu")
-                        return@Thread
-                    }
+                   if (!targetFile.exists() || targetFile.length() <= 10_000L) {
+targetFile.delete()
+throw IllegalStateException("File audio kosong")
+}
+notifyProgress(95, "downloading", "Menyimpan ke Download/NueTify...")
 
                     val rawLabel = if (artist.isNotBlank() && title.isNotBlank()) {
                         "$artist - $title"
@@ -763,12 +826,12 @@ return true
                     prefs.edit().putString("tracks_json", newArr.toString()).apply()
 
                     notifyProgress(100, "done", "Tersimpan di Download/NueTify")
-                } catch (_: Throwable) {
+                } catch (e: Throwable) {
                     try {
                         internalFile?.let { if (it.exists()) it.delete() }
                     } catch (_: Throwable) {
                     }
-                    notifyProgress(0, "error", "Gagal mengunduh lagu")
+                    notifyProgress(0, "error", e.message?.take(80) ?: "Gagal mengunduh lagu")
                 }
             }.start()
         }
