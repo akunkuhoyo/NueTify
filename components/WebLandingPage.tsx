@@ -386,16 +386,11 @@ export function WebLandingPage() {
           </div>
 
           {/* Announcement Box */}
-          <div className="mx-auto max-w-4xl text-center">
-            <div className="mb-7 inline-flex items-center gap-2 rounded-[2px] border border-[#242424] bg-[#141414] px-3.5 py-1.5 font-mono text-xs text-[#C0C0C0]">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-              <span>
-                NueTify {release.version} kini tersedia khusus Android Native →
-              </span>
-            </div>
+          <div className="flex max-w-4xl flex-col items-start text-left">
+          
 
             {/* Headline 3D Extruded + Subheadline */}
-            <h1 className="text-5xl font-black tracking-tight text-white sm:text-7xl">
+            <h1 className="flex flex-col items-start text-left text-5xl font-black tracking-tight text-white sm:text-7xl">
               <ExtrudedLogoWord
                 scrollProgress={scrollYProgress}
                 mouseX={mouseX}
@@ -406,14 +401,14 @@ export function WebLandingPage() {
               </span>
             </h1>
 
-            <p className="mx-auto mt-6 max-w-2xl text-sm leading-relaxed text-[#A1A1AA] sm:text-base">
+            <p className="mt-6 max-w-2xl text-left text-sm leading-relaxed text-[#A1A1AA] sm:text-base">
               Pemutar musik Android Native persembahan PT Nueva Group dengan
               Audio 24/7, Equalizer 5-Band terisolasi, Global Chat real-time,
               dan Mode Offline berkecepatan tinggi.
             </p>
 
             {/* CTA Buttons */}
-            <div className="mt-9 flex flex-wrap items-center justify-center gap-3">
+            <div className="mt-9 flex flex-wrap items-center justify-start gap-3">
               {release.maintenance ? (
                 <div className="inline-flex items-center gap-2 rounded-[2px] border border-[#242424] bg-[#141414] px-6 py-3 font-mono text-xs font-semibold text-[#C0C0C0]">
                   <Wrench className="h-4 w-4" />
