@@ -320,7 +320,7 @@ syncMusicData({ settings, playlists, likedTracks, history, searchHistory, savedC
   
   // Background playback refs
   const userPausedRef = useRef(false);
-  const intendedPlayingRef = useRef(false);
+  const intendedPlayingRef = useRef(false); const desiredPlayingRef = useRef(false); const skipTransitionUntilRef = useRef(0); const loadSeqRef = useRef(0); const loadDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null); const skipWatchdogTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]); const clearSkipWatchdogs = useCallback(() => { skipWatchdogTimersRef.current.forEach((t) => clearTimeout(t)); skipWatchdogTimersRef.current = []; }, []);
   const bgRecoveryCountRef = useRef(0);
   const bgRecoveryWindowStartRef = useRef(0);
   const lastAutoSkipAtRef = useRef(0);
@@ -661,7 +661,7 @@ syncMusicData({ settings, playlists, likedTracks, history, searchHistory, savedC
                 }
                 const d = ev.target.getDuration();
                 if (d && d > 0) setDuration(d);
-              } else if (ev.data === PS.PAUSED) {
+              } else if ((ev.data === PS.PAUSED || ev.data === 5 || ev.data === -1) && Date.now() < skipTransitionUntilRef.current && desiredPlayingRef.current === true) { try { ev.target?.playVideo?.(); } catch {} } else if (ev.data === PS.PAUSED) {
                 const now = Date.now();
                 if (now - bgRecoveryWindowStartRef.current > 6000) {
                   bgRecoveryWindowStartRef.current = now;
@@ -768,7 +768,7 @@ syncMusicData({ settings, playlists, likedTracks, history, searchHistory, savedC
       }
     }
 
-    if (!(offlineHit && offlineAudioRef.current) && ytReadyRef.current && ytPlayerRef.current) {
+    if (!(offlineHit && offlineAudioRef.current) && ytReadyRef.current && ytPlayerRef.current) { const mySeq = ++loadSeqRef.current; if (loadDebounceTimerRef.current) { clearTimeout(loadDebounceTimerRef.current); loadDebounceTimerRef.current = null; } clearSkipWatchdogs(); loadDebounceTimerRef.current = setTimeout(() => { loadDebounceTimerRef.current = null; if (cancelled || loadSeqRef.current !== mySeq || !ytPlayerRef.current) return;
       try {
         const shouldCuePaused =
           !intendedPlayingRef.current &&
@@ -781,12 +781,12 @@ syncMusicData({ settings, playlists, likedTracks, history, searchHistory, savedC
             ytPlayerRef.current.pauseVideo();
           } else if (isPlaying) {
             ytPlayerRef.current.playVideo();
-          }
+          } [500, 1300, 2500].forEach((delay) => { const t = setTimeout(() => { if (loadSeqRef.current === mySeq && desiredPlayingRef.current && !isUsingOfflineAudioRef.current) { try { const st = ytPlayerRef.current?.getPlayerState?.(); if (st !== 1 && st !== 3) { ytPlayerRef.current?.playVideo?.(); } } catch {} } }, delay); skipWatchdogTimersRef.current.push(t); });
         }
         ytPlayerRef.current.setPlaybackRate(settings.playbackRate);
       } catch {
         // ignore if player not attached
-      }
+      } }, 140);
     }
 
     const syncTrackData = async () => {
@@ -1044,7 +1044,7 @@ resumeCheckTimer = window.setTimeout(() => {
 
   const playTrack = useCallback((track: Track, contextQueue?: Track[]) => {
     userPausedRef.current = false;
-    intendedPlayingRef.current = true;
+    intendedPlayingRef.current = true; desiredPlayingRef.current = true; skipTransitionUntilRef.current = Date.now() + 4000;
     bgRecoveryCountRef.current = 0;
     setQueueState((prev) => playTrackInQueue(prev, track, contextQueue));
     setIsPlaying(true);
@@ -1060,7 +1060,7 @@ resumeCheckTimer = window.setTimeout(() => {
 
   const play = useCallback(() => {
     if (!currentTrack) return;
-    userPausedRef.current = false;
+    userPausedRef.current = false; desiredPlayingRef.current = true; skipTransitionUntilRef.current = Date.now() + 2500;
     intendedPlayingRef.current = true;
     bgRecoveryCountRef.current = 0;
     setIsPlaying(true);
@@ -1084,7 +1084,7 @@ resumeCheckTimer = window.setTimeout(() => {
 
   const pause = useCallback(() => {
     if (!currentTrack) return;
-    userPausedRef.current = true;
+    userPausedRef.current = true; desiredPlayingRef.current = false; skipTransitionUntilRef.current = 0; clearSkipWatchdogs();
     intendedPlayingRef.current = false;
     clearRecoveryTimers();
     setIsPlaying(false);
@@ -1129,7 +1129,7 @@ resumeCheckTimer = window.setTimeout(() => {
        ytPlayerRef.current?.playVideo();
        setCurrentTime(0);
        userPausedRef.current = false;
-       intendedPlayingRef.current = true;
+       intendedPlayingRef.current = true; desiredPlayingRef.current = true; skipTransitionUntilRef.current = Date.now() + 4000;
        setIsPlaying(true);
        return res.state;
       } 
@@ -1139,7 +1139,7 @@ resumeCheckTimer = window.setTimeout(() => {
         setIsPlaying(false);
       } else {
         userPausedRef.current = false;
-        intendedPlayingRef.current = true;
+        intendedPlayingRef.current = true; desiredPlayingRef.current = true; skipTransitionUntilRef.current = Date.now() + 4000;
         setIsPlaying(true);
       }
       return res.state;
@@ -1161,7 +1161,7 @@ resumeCheckTimer = window.setTimeout(() => {
       !intendedPlayingRef.current;
     userPausedRef.current = stayPaused;
     intendedPlayingRef.current = !stayPaused;
-    setQueueState((prev) => {
+    setQueueState((prev) => { desiredPlayingRef.current = !stayPaused; if (!stayPaused) { skipTransitionUntilRef.current = Date.now() + 4000; }
       const res = advanceQueue(prev, 'prev');
       setIsPlaying(!stayPaused);
       return res.state;
@@ -1324,13 +1324,13 @@ resumeCheckTimer = window.setTimeout(() => {
           break;
         case 'PLAY':
           userPausedRef.current = false;
-          intendedPlayingRef.current = true;
+          intendedPlayingRef.current = true; desiredPlayingRef.current = true; skipTransitionUntilRef.current = Date.now() + 2500;
           ytPlayerRef.current?.playVideo?.();
           setIsPlaying(true);
           break;
         case 'PAUSE':
           userPausedRef.current = true;
-          intendedPlayingRef.current = false;
+          intendedPlayingRef.current = false; desiredPlayingRef.current = false; skipTransitionUntilRef.current = 0; clearSkipWatchdogs();
           ytPlayerRef.current?.pauseVideo?.();
           setIsPlaying(false);
           break;
@@ -1906,7 +1906,7 @@ resumeCheckTimer = window.setTimeout(() => {
           preload="auto"
           style={{ display: 'none' }}
           onPlay={() => setIsPlaying(true)}
-          onPause={() => setIsPlaying(false)}
+          onPause={() => { if (Date.now() < skipTransitionUntilRef.current && desiredPlayingRef.current) return; setIsPlaying(false); }}
           onTimeUpdate={(e) => {
             if (isUsingOfflineAudioRef.current) setCurrentTime(e.currentTarget.currentTime);
           }}
