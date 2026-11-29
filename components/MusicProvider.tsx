@@ -106,7 +106,31 @@ interface YTPlayerInstance {
 
 export type NowPlayingTab = 'player' | 'lyrics' | 'queue';
 
+export interface DownloadedTrack {
+  videoId: string;
+  title: string;
+  artist: string;
+  thumbnail: string;
+  duration: number;
+  fileName: string;
+  publicPath?: string;
+  sizeBytes?: number;
+  downloadedAt: number;
+}
+
+export interface TrackDownloadProgress {
+  percent: number;
+  status: 'downloading' | 'done' | 'error';
+  message?: string;
+}
+
 interface MusicContextValue {
+  downloadedTracks: DownloadedTrack[];
+  downloadProgress: Record<string, TrackDownloadProgress>;
+  isTrackDownloaded: (videoId?: string) => boolean;
+  downloadTrack: (track: Track) => void;
+  deleteDownloadedTrack: (videoId: string) => void;
+  refreshDownloadedTracks: () => void;
   // Navigation
   activeTab: NavTab;
   setActiveTab: (tab: NavTab) => void;
@@ -301,6 +325,99 @@ syncMusicData({ settings, playlists, likedTracks, history, searchHistory, savedC
   const recoveryTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const lastTickMsRef = useRef<number>(0);
+
+  const [downloadedTracks, setDownloadedTracks] = useState<DownloadedTrack[]>([]);
+  const downloadedTracksRef = useRef<DownloadedTrack[]>([]);
+  const [downloadProgress, setDownloadProgress] = useState<Record<string, TrackDownloadProgress>>({});
+  const offlineAudioRef = useRef<HTMLAudioElement | null>(null);
+  const isUsingOfflineAudioRef = useRef(false);
+
+  const refreshDownloadedTracks = useCallback(() => {
+    try {
+      const raw =
+        (typeof window !== 'undefined' && (window as any).NueTifyNative?.getOfflineTracks?.()) ||
+        (typeof window !== 'undefined' ? localStorage.getItem('nuetify_offline_tracks_v1') : null);
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      const list: DownloadedTrack[] = Array.isArray(parsed) ? parsed : [];
+      downloadedTracksRef.current = list;
+      setDownloadedTracks(list);
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.setItem('nuetify_offline_tracks_v1', JSON.stringify(list));
+        } catch {}
+      }
+    } catch {
+      downloadedTracksRef.current = [];
+      setDownloadedTracks([]);
+    }
+  }, []);
+
+  const isTrackDownloaded = useCallback(
+    (videoId?: string) => {
+      if (!videoId) return false;
+      return downloadedTracks.some((d) => d.videoId === videoId);
+    },
+    [downloadedTracks]
+  );
+
+  const downloadTrack = useCallback((track: Track) => {
+    if (typeof window === 'undefined') return;
+    const native = (window as any).NueTifyNative;
+    if (native?.downloadTrack) {
+      native.downloadTrack(JSON.stringify(track));
+    }
+  }, []);
+
+  const deleteDownloadedTrack = useCallback(
+    (videoId: string) => {
+      if (typeof window === 'undefined') return;
+      const native = (window as any).NueTifyNative;
+      if (native?.deleteOfflineTrack) {
+        native.deleteOfflineTrack(videoId);
+      } else if (native?.deleteDownloadedTrack) {
+        native.deleteDownloadedTrack(videoId);
+      }
+      refreshDownloadedTracks();
+    },
+    [refreshDownloadedTracks]
+  );
+
+  useEffect(() => {
+    refreshDownloadedTracks();
+    if (typeof window === 'undefined') return;
+    (window as any).__nuetifyTrackDownloadProgress = (
+      videoId: string,
+      pct: number,
+      status: 'downloading' | 'done' | 'error',
+      msg?: string
+    ) => {
+      setDownloadProgress((prev) => ({
+        ...prev,
+        [videoId]: { percent: pct, status, message: msg },
+      }));
+      if (status === 'done') {
+        refreshDownloadedTracks();
+        setTimeout(() => {
+          setDownloadProgress((prev) => {
+            const next = { ...prev };
+            delete next[videoId];
+            return next;
+          });
+        }, 2500);
+      }
+    };
+    return () => {
+      try {
+        delete (window as any).__nuetifyTrackDownloadProgress;
+      } catch {}
+    };
+  }, [refreshDownloadedTracks]);
+
+  useEffect(() => {
+    if (!offlineAudioRef.current) return;
+    offlineAudioRef.current.volume = isMuted ? 0 : Math.max(0, Math.min(1, volume / 100));
+    offlineAudioRef.current.playbackRate = settings.playbackRate || 1;
+  }, [volume, isMuted, settings.playbackRate]);
 
   const currentTrack = useMemo(() => getCurrentTrack(queueState), [queueState]);
 
@@ -628,7 +745,28 @@ syncMusicData({ settings, playlists, likedTracks, history, searchHistory, savedC
     let cancelled = false;
     lastLoadedVideoIdRef.current = currentTrack.videoId;
 
-    if (ytReadyRef.current && ytPlayerRef.current) {
+    const offlineHit =
+      typeof window !== 'undefined' && (window as any).NueTifyNative
+        ? downloadedTracksRef.current.find((d) => d.videoId === currentTrack.videoId)
+        : undefined;
+
+    if (offlineHit && offlineAudioRef.current) {
+      isUsingOfflineAudioRef.current = true;
+      try {
+        ytPlayerRef.current?.pauseVideo?.();
+      } catch {}
+      offlineAudioRef.current.src = '/offline-audio/' + offlineHit.fileName;
+      offlineAudioRef.current.play().catch(() => {});
+    } else {
+      isUsingOfflineAudioRef.current = false;
+      if (offlineAudioRef.current) {
+        offlineAudioRef.current.pause();
+        offlineAudioRef.current.removeAttribute('src');
+        offlineAudioRef.current.load();
+      }
+    }
+
+    if (!(offlineHit && offlineAudioRef.current) && ytReadyRef.current && ytPlayerRef.current) {
       try {
         const shouldCuePaused =
           !intendedPlayingRef.current &&
@@ -925,6 +1063,10 @@ resumeCheckTimer = window.setTimeout(() => {
     bgRecoveryCountRef.current = 0;
     setIsPlaying(true);
     ensureSilentAudioThread();
+    if (isUsingOfflineAudioRef.current && offlineAudioRef.current) {
+      offlineAudioRef.current.play().catch(() => {});
+      return;
+    }
     if (ytReadyRef.current && ytPlayerRef.current) {
       try {
         if (!isMutedRef.current) {
@@ -944,6 +1086,10 @@ resumeCheckTimer = window.setTimeout(() => {
     intendedPlayingRef.current = false;
     clearRecoveryTimers();
     setIsPlaying(false);
+    if (isUsingOfflineAudioRef.current && offlineAudioRef.current) {
+      offlineAudioRef.current.pause();
+      return;
+    }
     if (ytReadyRef.current && ytPlayerRef.current) {
       try {
         ytPlayerRef.current.pauseVideo();
@@ -1023,6 +1169,10 @@ resumeCheckTimer = window.setTimeout(() => {
   const seekTo = useCallback((seconds: number) => {
     const clamped = Math.max(0, seconds);
     setCurrentTime(clamped);
+    if (isUsingOfflineAudioRef.current && offlineAudioRef.current) {
+      offlineAudioRef.current.currentTime = clamped;
+      return;
+    }
     if (ytReadyRef.current && ytPlayerRef.current) {
       try {
         ytPlayerRef.current.seekTo(clamped, true);
@@ -1738,7 +1888,54 @@ resumeCheckTimer = window.setTimeout(() => {
     toastMessage,
     showToast,
     ytContainerRef,
+      downloadedTracks,
+      downloadProgress,
+      isTrackDownloaded,
+      downloadTrack,
+      deleteDownloadedTrack,
+      refreshDownloadedTracks,
   };
 
-  return <MusicContext.Provider value={value}>{children}</MusicContext.Provider>;
+  return (
+      <MusicContext.Provider value={value}>
+        {children}
+        <audio
+          ref={offlineAudioRef}
+          preload="auto"
+          style={{ display: 'none' }}
+          onPlay={() => setIsPlaying(true)}
+          onPause={() => setIsPlaying(false)}
+          onTimeUpdate={(e) => {
+            if (isUsingOfflineAudioRef.current) setCurrentTime(e.currentTarget.currentTime);
+          }}
+          onLoadedMetadata={(e) => {
+            if (
+              isUsingOfflineAudioRef.current &&
+              Number.isFinite(e.currentTarget.duration) &&
+              e.currentTarget.duration > 0
+            ) {
+              setDuration(e.currentTarget.duration);
+            }
+          }}
+          onEnded={() => {
+            if (!isUsingOfflineAudioRef.current) return;
+            if (queueState.repeat === 'one' && offlineAudioRef.current) {
+              offlineAudioRef.current.currentTime = 0;
+              offlineAudioRef.current.play().catch(() => {});
+            } else {
+              nextTrack();
+            }
+          }}
+          onError={() => {
+            if (
+              isUsingOfflineAudioRef.current &&
+              typeof navigator !== 'undefined' &&
+              navigator.onLine
+            ) {
+              isUsingOfflineAudioRef.current = false;
+            }
+          }}
+        />
+      </MusicContext.Provider>
+    );
 }
