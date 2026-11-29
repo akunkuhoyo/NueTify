@@ -15,7 +15,9 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
@@ -59,17 +61,28 @@ class MusicForegroundService : Service() {
     private var focusRequest: AudioFocusRequest? = null
     private val executor = Executors.newSingleThreadExecutor()
     private var hasAudioFocus = false
+    @Volatile private var pausedByExternalAudio = false
+    @Volatile private var externalLossAtMs = 0L
+    @Volatile private var silenceStreakCount = 0
+    private val externalWatcherHandler = Handler(Looper.getMainLooper())
+    private var externalWatcherRunnable: Runnable? = null
     private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         when (focusChange) {
             AudioManager.AUDIOFOCUS_LOSS,
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
                 hasAudioFocus = false
+                val wasPlaying = currentIsPlaying
+                if (wasPlaying || pausedByExternalAudio) {
+                    pausedByExternalAudio = true; externalLossAtMs = System.currentTimeMillis(); silenceStreakCount = 0; startExternalAudioWatcher(); }
                 MainActivity.onExternalAudioFocusLost()
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
+                stopExternalAudioWatcher()
                 hasAudioFocus = true
+                val shouldResume = pausedByExternalAudio; pausedByExternalAudio = false
                 MainActivity.onExternalAudioFocusGained()
+                if (shouldResume) onActionListener?.invoke("PLAY")
             }
         }
     }
@@ -98,8 +111,10 @@ class MusicForegroundService : Service() {
                 }
 
                 override fun onPause() {
+                    pausedByExternalAudio = false; stopExternalAudioWatcher()
                     onActionListener?.invoke("PAUSE")
                 }
+                
 
                 override fun onSkipToNext() {
                     onActionListener?.invoke("NEXT")
@@ -135,7 +150,7 @@ class MusicForegroundService : Service() {
 
     private fun requestAudioFocus() {
         if (hasAudioFocus) return; val am = audioManager ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val attrs = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
@@ -149,14 +164,16 @@ class MusicForegroundService : Service() {
         } else {
             @Suppress("DEPRECATION")
             am.requestAudioFocus(audioFocusChangeListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
-        }; hasAudioFocus = true
+        }; hasAudioFocus = (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
     }
-
+    private fun stopExternalAudioWatcher() { externalWatcherRunnable?.let { externalWatcherHandler.removeCallbacks(it) }; externalWatcherRunnable = null; silenceStreakCount = 0 }
+        private fun startExternalAudioWatcher() { stopExternalAudioWatcher(); val r = object : Runnable { override fun run() { if (!pausedByExternalAudio) { stopExternalAudioWatcher(); return }; val elapsed = System.currentTimeMillis() - externalLossAtMs; if (elapsed > 30L * 60L * 1000L) { stopExternalAudioWatcher(); pausedByExternalAudio = false; return }; if (elapsed < 2500L) { externalWatcherHandler.postDelayed(this, 1000L); return }; val am = audioManager ?: return; val inCall = am.mode == AudioManager.MODE_IN_CALL || am.mode == AudioManager.MODE_IN_COMMUNICATION || am.mode == AudioManager.MODE_RINGTONE; val otherAudioActive = am.isMusicActive || inCall; if (otherAudioActive) { silenceStreakCount = 0; externalWatcherHandler.postDelayed(this, 1000L) } else { silenceStreakCount++; if (silenceStreakCount >= 2) { stopExternalAudioWatcher(); pausedByExternalAudio = false; requestAudioFocus(); MainActivity.onExternalAudioFocusGained(); onActionListener?.invoke("PLAY") } else { externalWatcherHandler.postDelayed(this, 1000L) } } } }; externalWatcherRunnable = r; externalWatcherHandler.postDelayed(r, 1000L) }
+        
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_SHUFFLE -> { onActionListener?.invoke("SHUFFLE"); return START_STICKY }
             ACTION_PREV -> onActionListener?.invoke("PREV")
-            ACTION_PLAY_PAUSE -> onActionListener?.invoke("PLAY_PAUSE")
+            ACTION_PLAY_PAUSE ->{ if (currentIsPlaying) { pausedByExternalAudio = false; stopExternalAudioWatcher() }; onActionListener?.invoke("PLAY_PAUSE") } 
             ACTION_NEXT -> onActionListener?.invoke("NEXT")
             ACTION_REPEAT -> { onActionListener?.invoke("REPEAT"); return START_STICKY }
             ACTION_POSITION -> {
@@ -184,6 +201,7 @@ class MusicForegroundService : Service() {
                 if (newDur > 0L) currentDurationMs = newDur
                 if (currentIsPlaying && !wasPlaying && !hasAudioFocus) { requestAudioFocus() }
                 val newArtUrl = intent?.getStringExtra("artworkUrl") ?: ""
+                if (currentIsPlaying) { pausedByExternalAudio = false; stopExternalAudioWatcher() }
                 if (newArtUrl.isNotBlank() && newArtUrl != currentArtworkUrl) {
                     currentArtworkUrl = newArtUrl
                     fetchArtworkAsync(newArtUrl)
@@ -421,6 +439,7 @@ class MusicForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        stopExternalAudioWatcher()
         MainActivity.onExternalAudioFocusLost()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             focusRequest?.let { audioManager?.abandonAudioFocusRequest(it) }
