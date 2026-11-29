@@ -31,6 +31,10 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import java.io.FileInputStream
+import java.net.URLEncoder
+import org.json.JSONObject
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -117,6 +121,85 @@ class MainActivity : AppCompatActivity() {
             settings.cacheMode = if (isNetworkAvailable()) WebSettings.LOAD_DEFAULT else WebSettings.LOAD_CACHE_ELSE_NETWORK
             settings.setSupportMultipleWindows(true)
             webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): WebResourceResponse? {
+                    val path = request?.url?.path ?: ""
+                    if (path.startsWith("/offline-audio/")) {
+                        val fileName = request?.url?.lastPathSegment?.trim().orEmpty()
+                        if (fileName.isNotEmpty() && !fileName.contains("..")) {
+                            val file = File(File(filesDir, "offline_audio"), fileName)
+                            if (file.exists() && file.length() > 0L) {
+                                val totalLen = file.length()
+                                val mime = if (fileName.endsWith(".webm", ignoreCase = true)) "audio/webm" else "audio/mp4"
+                                val rangeHeader = request?.requestHeaders?.entries
+                                    ?.firstOrNull { it.key.equals("Range", ignoreCase = true) }
+                                    ?.value
+                                if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
+                                    val spec = rangeHeader.removePrefix("bytes=").substringBefore(",").trim()
+                                    val parts = spec.split("-")
+                                    val start = parts.getOrNull(0)?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                                    val rawEnd = parts.getOrNull(1)?.toLongOrNull() ?: (totalLen - 1L)
+                                    val end = rawEnd.coerceIn(start, totalLen - 1L)
+                                    val chunkLen = (end - start + 1L).coerceAtLeast(1L)
+                                    val fis = FileInputStream(file)
+                                    var remainingToSkip = start
+                                    while (remainingToSkip > 0L) {
+                                        val skipped = fis.skip(remainingToSkip)
+                                        if (skipped <= 0L) break
+                                        remainingToSkip -= skipped
+                                    }
+                                    val boundedStream = object : java.io.InputStream() {
+                                        private var remaining = chunkLen
+                                        override fun read(): Int {
+                                            if (remaining <= 0L) return -1
+                                            val b = fis.read()
+                                            if (b != -1) remaining--
+                                            return b
+                                        }
+                                        override fun read(b: ByteArray, off: Int, len: Int): Int {
+                                            if (remaining <= 0L) return -1
+                                            val toRead = minOf(len.toLong(), remaining).toInt()
+                                            val count = fis.read(b, off, toRead)
+                                            if (count > 0) remaining -= count
+                                            return count
+                                        }
+                                        override fun close() {
+                                            fis.close()
+                                        }
+                                    }
+                                    return WebResourceResponse(
+                                        mime,
+                                        null,
+                                        206,
+                                        "Partial Content",
+                                        mapOf(
+                                            "Content-Range" to "bytes $start-$end/$totalLen",
+                                            "Accept-Ranges" to "bytes",
+                                            "Content-Length" to chunkLen.toString(),
+                                            "Access-Control-Allow-Origin" to "*"
+                                        ),
+                                        boundedStream
+                                    )
+                                }
+                                return WebResourceResponse(
+                                    mime,
+                                    null,
+                                    200,
+                                    "OK",
+                                    mapOf(
+                                        "Accept-Ranges" to "bytes",
+                                        "Content-Length" to totalLen.toString(),
+                                        "Access-Control-Allow-Origin" to "*"
+                                    ),
+                                    FileInputStream(file)
+                                )
+                            }
+                        }
+                    }
+                    return super.shouldInterceptRequest(view, request)
+                }
                 override fun shouldOverrideUrlLoading(
                     view: WebView?,
                     request: WebResourceRequest?
@@ -472,6 +555,223 @@ return true
     }
 
     inner class NativeBridge {
+        @JavascriptInterface
+        fun getOfflineTracks(): String {
+            return try {
+                val prefs = getSharedPreferences("nuetify_offline_tracks", Context.MODE_PRIVATE)
+                val raw = prefs.getString("tracks_json", "[]") ?: "[]"
+                val arr = JSONArray(raw)
+                val valid = JSONArray()
+                val audioDir = File(filesDir, "offline_audio")
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val fn = obj.optString("fileName")
+                    if (fn.isNotEmpty()) {
+                        val f = File(audioDir, fn)
+                        if (f.exists() && f.length() > 0L) {
+                            valid.put(obj)
+                        }
+                    }
+                }
+                valid.toString()
+            } catch (_: Throwable) {
+                "[]"
+            }
+        }
+
+        @JavascriptInterface
+        fun deleteOfflineTrack(videoId: String): Boolean {
+            return try {
+                val safeId = videoId.replace(Regex("[^a-zA-Z0-9_-]"), "")
+                val audioDir = File(filesDir, "offline_audio")
+                if (safeId.isNotEmpty()) {
+                    File(audioDir, "$safeId.m4a").let { if (it.exists()) it.delete() }
+                    File(audioDir, "$safeId.webm").let { if (it.exists()) it.delete() }
+                }
+                val prefs = getSharedPreferences("nuetify_offline_tracks", Context.MODE_PRIVATE)
+                val raw = prefs.getString("tracks_json", "[]") ?: "[]"
+                val arr = JSONArray(raw)
+                val updated = JSONArray()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    if (obj.optString("videoId") != videoId) {
+                        updated.put(obj)
+                    }
+                }
+                prefs.edit().putString("tracks_json", updated.toString()).apply()
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun downloadTrack(
+            videoId: String,
+            title: String,
+            artist: String,
+            thumbnail: String,
+            durationSec: Int
+        ) {
+            fun notifyProgress(pct: Int, status: String, msg: String) {
+                runOnUiThread {
+                    if (::webView.isInitialized) {
+                        webView.evaluateJavascript(
+                            "window.__nuetifyTrackDownloadProgress && window.__nuetifyTrackDownloadProgress(${JSONObject.quote(videoId)}, $pct, ${JSONObject.quote(status)}, ${JSONObject.quote(msg)});",
+                            null
+                        )
+                    }
+                }
+            }
+
+            Thread {
+                var internalFile: File? = null
+                try {
+                    val safeId = videoId.replace(Regex("[^a-zA-Z0-9_-]"), "")
+                    if (safeId.isEmpty()) {
+                        notifyProgress(0, "error", "Gagal mengunduh lagu")
+                        return@Thread
+                    }
+                    notifyProgress(2, "downloading", "Menghubungi server...")
+                    val downloadUrl = "https://" + "nuetify.vercel.app/api/music/download?videoId=" +
+                        URLEncoder.encode(videoId, "UTF-8") +
+                        "&title=" + URLEncoder.encode(title, "UTF-8") +
+                        "&artist=" + URLEncoder.encode(artist, "UTF-8")
+                    val conn = (java.net.URL(downloadUrl).openConnection() as java.net.HttpURLConnection).apply {
+                        connectTimeout = 20000
+                        readTimeout = 60000
+                        instanceFollowRedirects = true
+                        requestMethod = "GET"
+                    }
+                    val code = conn.responseCode
+                    if (code !in 200..299) {
+                        conn.disconnect()
+                        notifyProgress(0, "error", "Gagal mengunduh lagu")
+                        return@Thread
+                    }
+                    val contentType = conn.contentType ?: ""
+                    val ext = if (contentType.contains("webm", ignoreCase = true)) "webm" else "m4a"
+                    val totalBytes = conn.contentLengthLong
+                    val audioDir = File(filesDir, "offline_audio").apply { mkdirs() }
+                    val targetFile = File(audioDir, "$safeId.$ext")
+                    internalFile = targetFile
+
+                    conn.inputStream.use { input ->
+                        java.io.FileOutputStream(targetFile).use { output ->
+                            val buf = ByteArray(16384)
+                            var downloaded = 0L
+                            var lastPct = -1
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read == -1) break
+                                output.write(buf, 0, read)
+                                downloaded += read
+                                val pct = if (totalBytes > 0L) {
+                                    (5 + ((downloaded * 87L) / totalBytes).toInt()).coerceIn(5, 92)
+                                } else {
+                                    50
+                                }
+                                if (pct != lastPct && (pct - lastPct >= 3 || pct == 92)) {
+                                    lastPct = pct
+                                    notifyProgress(pct, "downloading", "Mengunduh...")
+                                }
+                            }
+                            output.flush()
+                        }
+                    }
+                    conn.disconnect()
+
+                    if (!targetFile.exists() || targetFile.length() <= 0L) {
+                        targetFile.delete()
+                        notifyProgress(0, "error", "Gagal mengunduh lagu")
+                        return@Thread
+                    }
+
+                    val rawLabel = if (artist.isNotBlank() && title.isNotBlank()) {
+                        "$artist - $title"
+                    } else if (title.isNotBlank()) {
+                        title
+                    } else {
+                        safeId
+                    }
+                    val safeBase = rawLabel
+                        .replace(Regex("[<>:\"/\\\\|?*\\x00-\\x1F]"), "")
+                        .replace(Regex("\\s+"), " ")
+                        .trim()
+                        .take(100)
+                        .ifEmpty { safeId }
+                    val publicName = "$safeBase.$ext"
+                    val mimeType = if (ext == "webm") "audio/webm" else "audio/mp4"
+
+                    try {
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                            val values = ContentValues().apply {
+                                put(MediaStore.Downloads.DISPLAY_NAME, publicName)
+                                put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                                put(MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/NueTify/")
+                                put(MediaStore.Downloads.IS_PENDING, 1)
+                            }
+                            val resolver = contentResolver
+                            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                            if (uri != null) {
+                                resolver.openOutputStream(uri)?.use { out ->
+                                    FileInputStream(targetFile).use { inp ->
+                                        inp.copyTo(out)
+                                    }
+                                }
+                                values.clear()
+                                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                                resolver.update(uri, values, null, null)
+                            }
+                        } else {
+                            val dir = File(
+                                android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS),
+                                "NueTify"
+                            ).apply { mkdirs() }
+                            val pubFile = File(dir, publicName)
+                            FileInputStream(targetFile).use { inp ->
+                                java.io.FileOutputStream(pubFile).use { out ->
+                                    inp.copyTo(out)
+                                }
+                            }
+                        }
+                    } catch (_: Throwable) {
+                    }
+
+                    val prefs = getSharedPreferences("nuetify_offline_tracks", Context.MODE_PRIVATE)
+                    val raw = prefs.getString("tracks_json", "[]") ?: "[]"
+                    val oldArr = JSONArray(raw)
+                    val newArr = JSONArray()
+                    val entry = JSONObject().apply {
+                        put("videoId", videoId)
+                        put("title", title)
+                        put("artist", artist)
+                        put("thumbnail", thumbnail)
+                        put("duration", durationSec)
+                        put("fileName", "$safeId.$ext")
+                        put("publicPath", "Download/NueTify/$publicName")
+                        put("sizeBytes", targetFile.length())
+                        put("downloadedAt", System.currentTimeMillis())
+                    }
+                    newArr.put(entry)
+                    for (i in 0 until oldArr.length()) {
+                        val oldObj = oldArr.optJSONObject(i) ?: continue
+                        if (oldObj.optString("videoId") != videoId) {
+                            newArr.put(oldObj)
+                        }
+                    }
+                    prefs.edit().putString("tracks_json", newArr.toString()).apply()
+
+                    notifyProgress(100, "done", "Tersimpan di Download/NueTify")
+                } catch (_: Throwable) {
+                    try {
+                        internalFile?.let { if (it.exists()) it.delete() }
+                    } catch (_: Throwable) {
+                    }
+                    notifyProgress(0, "error", "Gagal mengunduh lagu")
+                }
+            }.start()
+        }
         @JavascriptInterface
         fun getAppVersion(): String = getInstalledAppVersion()
         @JavascriptInterface
