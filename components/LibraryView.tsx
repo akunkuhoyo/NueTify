@@ -4,7 +4,7 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowUpDown,
   BarChart3,
-  Clock,
+  Clock, Download, WifiOff, FolderDown,
   FolderHeart,
   Heart,
   LayoutGrid,
@@ -34,7 +34,7 @@ import {
 } from '@/lib/metrolist/statsEngine';
 import { cn } from '@/lib/utils';
 
-type LibraryTab = 'playlists' | 'liked' | 'history' | 'stats' | 'saved';
+type LibraryTab = 'playlists' | 'downloads' | 'liked' | 'history' | 'stats' | 'saved';
 type ViewLayout = 'grid' | 'list';
 
 function extractPlaylistId(input: string): string {
@@ -72,7 +72,7 @@ export function LibraryView() {
     playTrack,
     currentTrack,
     settings,
-    showToast,
+    showToast, downloadedTracks, deleteDownloadedTrack, refreshDownloadedTracks,
   } = useMusic();
 
   const [tab, setTab] = useState<LibraryTab>('playlists');
@@ -223,7 +223,7 @@ export function LibraryView() {
             Library
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            {playlists.length} playlists · {likedTracks.length} liked · {history.length} played
+            {playlists.length} playlists · {likedTracks.length} liked · {history.length} played · {downloadedTracks.length} downloaded
           </p>
         </div>
 
@@ -235,7 +235,7 @@ export function LibraryView() {
         >
           {(
             [
-              { id: 'playlists', label: 'Playlists', icon: ListMusic },
+              { id: 'playlists', label: 'Playlists', icon: ListMusic }, { id: 'downloads', label: 'Download', icon: Download },
               { id: 'liked', label: 'Liked', icon: Heart },
               { id: 'history', label: 'History', icon: Clock },
               { id: 'stats', label: 'Stats', icon: BarChart3 },
@@ -251,7 +251,7 @@ export function LibraryView() {
                 role="tab"
                 aria-selected={active}
                 data-testid={`library-tab-${item.id}`}
-                onClick={() => setTab(item.id)}
+                onClick={() => { setTab(item.id); if (item.id === 'downloads') refreshDownloadedTracks(); }}
                 className={cn(
                   'h-9 sm:h-10 px-3 sm:px-4 rounded-full text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0',
                   active
@@ -728,7 +728,7 @@ export function LibraryView() {
           )}
         </div>
       )}
-
+{tab === 'downloads' && (() => { const q = localFilter.trim().toLowerCase(); const filtered = q ? downloadedTracks.filter((t) => t.title.toLowerCase().includes(q) || t.artist.toLowerCase().includes(q)) : downloadedTracks; const toTrack = (t: typeof downloadedTracks[number]) => ({ videoId: t.videoId, title: t.title, artist: t.artist, thumbnail: t.thumbnail, duration: t.duration }); const allOfflineTrackObjs = filtered.map(toTrack); return (<div className="space-y-3" data-testid="downloads-tab-content"><div className="metro-surface rounded-2xl p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-3 min-w-0"><div className="w-10 h-10 rounded-xl bg-[var(--m3-primary-soft)] text-[var(--m3-primary)] flex items-center justify-center shrink-0"><FolderDown className="w-5 h-5" /></div><div className="min-w-0"><p className="text-sm font-semibold text-slate-900 dark:text-white truncate">Download/NueTify</p><p className="text-xs text-slate-500 dark:text-slate-400">{downloadedTracks.length} lagu tersimpan offline</p></div></div>{allOfflineTrackObjs.length > 0 && (<button type="button" onClick={() => playTrack(allOfflineTrackObjs[0], allOfflineTrackObjs)} className="h-9 px-3.5 rounded-full bg-[var(--m3-primary)] text-[var(--m3-on-primary)] text-xs font-semibold flex items-center gap-1.5 shrink-0"><Play className="w-3.5 h-3.5 fill-current" /><span>Putar Semua</span></button>)}</div>{downloadedTracks.length === 0 ? (<div className="metro-surface rounded-2xl p-8 text-center space-y-2.5"><div className="w-12 h-12 rounded-2xl bg-[var(--m3-primary-soft)] text-[var(--m3-primary)] flex items-center justify-center mx-auto"><WifiOff className="w-6 h-6" /></div><p className="text-sm font-semibold text-slate-900 dark:text-white">Belum ada lagu offline</p><p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">Tekan tombol Download di sebelah tombol EQ pada pemutar lagu untuk menyimpan ke folder Download/NueTify dan memutarnya secara offline.</p></div>) : filtered.length === 0 ? (<div className="metro-surface rounded-2xl p-6 text-center text-xs text-slate-500 dark:text-slate-400">Tidak ada lagu offline yang cocok dengan "{localFilter}".</div>) : (<div className="space-y-2">{filtered.map((item) => { const trackObj = toTrack(item); const sizeMb = item.sizeBytes ? `${(item.sizeBytes / (1024 * 1024)).toFixed(1)} MB` : null; return (<div key={item.videoId} onClick={() => playTrack(trackObj, allOfflineTrackObjs)} className="metro-surface rounded-2xl p-2.5 sm:p-3 flex items-center gap-3 cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 transition-colors"><img src={item.thumbnail} alt={item.title} className="w-12 h-12 rounded-xl object-cover shrink-0" /><div className="min-w-0 flex-1"><div className="flex items-center gap-2"><p className="text-sm font-semibold text-slate-900 dark:text-white truncate">{item.title}</p><span className="px-1.5 py-0.5 rounded-md bg-[var(--m3-primary-soft)] text-[var(--m3-primary)] text-[10px] font-semibold shrink-0">Offline</span></div><p className="text-xs text-slate-500 dark:text-slate-400 truncate">{item.artist} · {sizeMb ? `${sizeMb} · ` : ''}{formatDuration(item.duration)}</p></div><button type="button" onClick={(e) => { e.stopPropagation(); deleteDownloadedTrack(item.videoId); }} aria-label={`Hapus ${item.title}`} className="w-9 h-9 rounded-full flex items-center justify-center text-slate-400 hover:text-red-500 shrink-0"><Trash2 className="w-4 h-4" /></button></div>); })}</div>)}</div>); })()}
       {/* Liked Songs Tab */}
       {tab === 'liked' && (
         <div className="space-y-3">
