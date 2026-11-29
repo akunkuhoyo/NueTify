@@ -8,7 +8,7 @@ import {
   ChevronDown,
   Clock,
   Disc3,
-  Heart,
+  Heart, Check, Download,
   ListMusic,
   ListPlus,
   Loader2,
@@ -78,7 +78,7 @@ export function NowPlayingSheet() {
     sleepTimerMinutes,
     sleepTimerEndOfTrack,
     settings,
-    updateSettings,
+    updateSettings, downloadTrack, isTrackDownloaded, downloadProgress,
     
   } = useMusic();
 
@@ -566,12 +566,12 @@ document.body.style.overflow = prevBodyOverflow;
                   </div>
 
                   {/* Utility Strip: Radio, Equalizer, Custom Sleep Timer, Playback Speed */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-black/5 dark:border-white/10">
+                  <div className="flex items-center justify-between gap-1.5 overflow-x-auto no-scrollbar pt-2 border-t border-black/5 dark:border-white/10">
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => void startRadio(currentTrack)}
-                        className="h-9 px-3 rounded-xl metro-surface text-xs font-medium text-slate-700 dark:text-slate-200 hover:text-[var(--m3-primary)] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                        className="h-9 px-3 shrink-0 rounded-xl metro-surface text-xs font-medium text-slate-700 dark:text-slate-200 hover:text-[var(--m3-primary)] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
                       >
                         <Radio className="w-3.5 h-3.5 text-[var(--m3-primary)]" />
                         <span>Radio</span>
@@ -592,7 +592,7 @@ document.body.style.overflow = prevBodyOverflow;
                       >
                         <Sliders className="w-3.5 h-3.5" />
                         <span>EQ</span>
-                      </button>
+                      </button> {(() => { const dlProg = currentTrack ? downloadProgress[currentTrack.videoId] : undefined; const isDl = currentTrack ? isTrackDownloaded(currentTrack.videoId) : false; return (<button type="button" disabled={dlProg?.status === 'downloading' || !currentTrack} onClick={() => { if (currentTrack) downloadTrack(currentTrack); }} data-testid="download-track-btn" aria-label={isDl ? 'Offline' : 'Download'} className={cn('h-9 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0', isDl ? 'bg-[var(--m3-primary-soft)] text-[var(--m3-primary)]' : 'metro-surface text-slate-700 dark:text-slate-200 hover:text-[var(--m3-primary)]', dlProg?.status === 'downloading' && 'opacity-75 cursor-wait')}>{dlProg?.status === 'downloading' ? (<><Loader2 className="w-3.5 h-3.5 animate-spin" /><span>{dlProg.percent}%</span></>) : isDl ? (<><Check className="w-3.5 h-3.5" /><span>Offline</span></>) : (<><Download className="w-3.5 h-3.5" /><span>Download</span></>)}</button>); })()}
                     </div>
 
                     <div className="flex items-center gap-1.5">
@@ -624,7 +624,7 @@ document.body.style.overflow = prevBodyOverflow;
                         onChange={(e) =>
                           updateSettings({ playbackRate: Number(e.target.value) })
                         }
-                        className="h-9 px-2.5 rounded-xl metro-surface text-xs font-mono-nums font-medium text-slate-700 dark:text-slate-200 focus:outline-none"
+                        className="h-9 px-2.5 shrink-0 rounded-xl metro-surface text-xs font-mono-nums font-medium text-slate-700 dark:text-slate-200 focus:outline-none"
                       >
                         {SPEED_OPTIONS.map((rate) => (
                           <option
