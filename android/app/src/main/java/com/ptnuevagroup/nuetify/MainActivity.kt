@@ -1015,8 +1015,11 @@ return true
                     return false
                 }
                 notifyProgress(2, "downloading", "Mencari sumber audio...")
-                var downloadSucceeded = false
-                var captured = capturedAudioMap[videoId]
+                var downloadSucceeded = false; var downloadedMimeType: String? = null
+                    val offlineDir = File(filesDir, "offline_audio").apply { mkdirs() }
+                    try { val npRes = NewPipeAudioExtractor.downloadAudio(videoId, offlineDir, safeId, durationSec) { pct, msg -> notifyProgress(pct, "downloading", msg) }; downloadedFile = npRes.file; downloadedExt = npRes.ext; downloadedMimeType = npRes.mimeType; downloadSucceeded = true } catch (npErr: Throwable) { errors.add("np:" + (npErr.message?.take(45) ?: npErr.javaClass.simpleName)) }
+                    
+                var captured = capturedAudioMap[videoId]; if (!downloadSucceeded) {
                 if (captured == null) {
                     for (attempt in 0 until 5) {
                         Thread.sleep(500L)
@@ -1097,7 +1100,7 @@ return true
                     } catch (e: Exception) {
                         errors.add("live:${e.javaClass.simpleName}")
                     }
-                }
+                }            }
                 var downloadSuccess = downloadSucceeded
                 if (!downloadSuccess) {
 
@@ -1137,7 +1140,7 @@ notifyProgress(95, "downloading", "Menyimpan ke Download/NueTify...")
                         .take(100)
                         .ifEmpty { safeId }
                     val publicName = "$safeBase.$ext"
-                    val mimeType = if (ext == "webm") "audio/webm" else "audio/mp4"
+                    val mimeType = downloadedMimeType ?: if (ext == "webm") "audio/webm" else "audio/mp4"
 
                     try {
                         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
