@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import {
+import { AlertCircle,
   ArrowDown,
   ArrowUp,
   ChevronDown,
@@ -592,7 +592,7 @@ document.body.style.overflow = prevBodyOverflow;
                       >
                         <Sliders className="w-3.5 h-3.5" />
                         <span>EQ</span>
-                      </button> {(() => { const dlProg = currentTrack ? downloadProgress[currentTrack.videoId] : undefined; const isDl = currentTrack ? isTrackDownloaded(currentTrack.videoId) : false; return (<button type="button" disabled={dlProg?.status === 'downloading' || !currentTrack} onClick={() => { if (currentTrack) downloadTrack(currentTrack); }} data-testid="download-track-btn" aria-label={isDl ? 'Offline' : 'Download'} className={cn('h-9 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0', isDl ? 'bg-[var(--m3-primary-soft)] text-[var(--m3-primary)]' : 'metro-surface text-slate-700 dark:text-slate-200 hover:text-[var(--m3-primary)]', dlProg?.status === 'downloading' && 'opacity-75 cursor-wait')}>{dlProg?.status === 'downloading' ? (<><Loader2 className="w-3.5 h-3.5 animate-spin" /><span>{dlProg.percent}%</span></>) : isDl ? (<><Check className="w-3.5 h-3.5" /><span>Offline</span></>) : (<><Download className="w-3.5 h-3.5" /><span>Download</span></>)}</button>); })()}
+                      </button> {(() => { const dlProg = currentTrack ? downloadProgress[currentTrack.videoId] : undefined; const isDl = currentTrack ? isTrackDownloaded(currentTrack.videoId) : false; return (<button type="button" disabled={dlProg?.status === 'downloading' || !currentTrack} onClick={(e) => { e.stopPropagation(); if (currentTrack) downloadTrack(currentTrack); }} data-testid="download-track-btn" aria-label={dlProg?.status === 'error' ? 'Coba Lagi' : isDl ? 'Offline' : 'Download'} className={cn('h-9 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0', dlProg?.status === 'error' ? 'bg-rose-500/15 text-rose-400 hover:text-rose-300' : isDl ? 'bg-[var(--m3-primary-soft)] text-[var(--m3-primary)]' : 'metro-surface text-slate-700 dark:text-slate-200 hover:text-[var(--m3-primary)]', dlProg?.status === 'downloading' && 'opacity-75 cursor-wait')}>{dlProg?.status === 'downloading' ? (<><Loader2 className="w-3.5 h-3.5 animate-spin" /><span>{dlProg.percent}%</span></>) : dlProg?.status === 'error' ? (<><AlertCircle className="w-3.5 h-3.5" /><span>Coba Lagi</span></>) : isDl ? (<><Check className="w-3.5 h-3.5" /><span>Offline</span></>) : (<><Download className="w-3.5 h-3.5" /><span>Download</span></>)}</button>); })()}
                     </div>
 
                     <div className="flex items-center gap-1.5">
