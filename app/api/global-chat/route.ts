@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { calcHistoryStats, mergeListeningStats } from '@/lib/server/historyStats';
 
 export const dynamic = 'force-dynamic';
 
@@ -75,40 +76,19 @@ function getSupabaseClients() {
   return { anon, admin };
 }
 
-function calcHistoryStats(history: unknown): { totalSeconds: number; totalPlays: number } {
-  if (!Array.isArray(history)) return { totalSeconds: 0, totalPlays: 0 };
-  let totalSeconds = 0;
-  let totalPlays = 0;
-  for (const item of history as Array<{ playCount?: number; track?: { duration?: number } }>) {
-    const plays = Math.max(0, Number(item?.playCount || 0));
-    const dur = Math.max(0, Number(item?.track?.duration || 210));
-    totalPlays += plays;
-    totalSeconds += plays * dur;
-  }
-  return { totalSeconds: Math.floor(totalSeconds), totalPlays: Math.floor(totalPlays) };
-}
-
 function enrichMessage(
   m: ChatRow,
   profileMap: Map<string, { display_name?: string | null; avatar_url?: string | null }>,
   lbMap: Map<string, { total_seconds?: number | null; total_plays?: number | null }>,
-  musicMap: Map<string, { totalSeconds: number; totalPlays: number }>,
+  musicMap: Map<string, unknown>,
   overrides: OverrideMap
 ): ChatRow {
   const p = profileMap.get(m.user_id);
   const lb = lbMap.get(m.user_id);
-  const mus = musicMap.get(m.user_id) || { totalSeconds: 0, totalPlays: 0 };
   const ov = overrides[m.user_id];
   const rawName = String(p?.display_name || m.display_name || '').trim();
   const validName = rawName && rawName.toLowerCase() !== 'undefined' && rawName.toLowerCase() !== 'null' && !rawName.includes('@');
-  const totalSeconds =
-    typeof ov?.total_seconds === 'number'
-      ? Math.max(0, Math.floor(ov.total_seconds))
-      : Math.max(Number(lb?.total_seconds || 0), mus.totalSeconds, Number(m.total_seconds || 0));
-  const totalPlays =
-    typeof ov?.total_plays === 'number'
-      ? Math.max(0, Math.floor(ov.total_plays))
-      : Math.max(Number(lb?.total_plays || 0), mus.totalPlays, Number(m.total_plays || 0));
+  const { totalSeconds, totalPlays } = mergeListeningStats(lb, musicMap.get(m.user_id), ov);
 
   return {
     ...m,
@@ -160,7 +140,7 @@ export async function GET(req: NextRequest) {
 
     const profileMap = new Map<string, { display_name?: string | null; avatar_url?: string | null }>();
     const lbMap = new Map<string, { total_seconds?: number | null; total_plays?: number | null }>();
-    const musicMap = new Map<string, { totalSeconds: number; totalPlays: number }>();
+    const musicMap = new Map<string, unknown>();
     let overrides: OverrideMap = {};
 
     if (userIds.length > 0) {
@@ -178,7 +158,7 @@ export async function GET(req: NextRequest) {
         if (l.user_id) lbMap.set(l.user_id, l);
       }
       for (const md of (musicRes.data || []) as Array<{ user_id: string; data?: { history?: unknown } }>) {
-        if (md.user_id) musicMap.set(md.user_id, calcHistoryStats(md.data?.history));
+        if (md.user_id) musicMap.set(md.user_id, md.data?.history);
       }
       if (cfgRes.data?.value && typeof cfgRes.data.value === 'object') {
         overrides = cfgRes.data.value as OverrideMap;
@@ -201,14 +181,10 @@ export async function GET(req: NextRequest) {
     if (meUser?.id) {
       const p = profileMap.get(meUser.id);
       const lb = lbMap.get(meUser.id);
-      const ms = musicMap.get(meUser.id);
-      const ov = overrides[meUser.id];
+        const ov = overrides[meUser.id];
       const rawName = (p?.display_name || '').trim();
       const validName = rawName && !rawName.includes('@') && rawName.toLowerCase() !== 'pengguna';
-      const baseSec = Math.max(Number(lb?.total_seconds || 0), Number(ms?.totalSeconds || 0));
-      const basePlays = Math.max(Number(lb?.total_plays || 0), Number(ms?.totalPlays || 0));
-      const total_seconds = typeof ov?.total_seconds === 'number' ? ov.total_seconds : baseSec;
-      const total_plays = typeof ov?.total_plays === 'number' ? ov.total_plays : basePlays;
+      const { totalSeconds: total_seconds, totalPlays: total_plays } = mergeListeningStats(lb, musicMap.get(meUser.id), ov);
       const is_developer = meUser.id === DEV_UID || (meUser.email || '').toLowerCase() === DEV_EMAIL;
       me = {
         user_id: meUser.id,
@@ -371,16 +347,9 @@ export async function POST(req: NextRequest) {
       ).trim() || null;
 
     const lb = lbRes.data as { total_seconds?: number | null; total_plays?: number | null } | null;
-    const musicStats = calcHistoryStats((musicRes.data as { data?: { history?: unknown } } | null)?.data?.history);
+    const musicHistory = (musicRes.data as { data?: { history?: unknown } } | null)?.data?.history;
     const overrides = ((cfgRes.data?.value || {}) as OverrideMap)[u.id];
-    const totalSeconds =
-      typeof overrides?.total_seconds === 'number'
-        ? Math.max(0, Math.floor(overrides.total_seconds))
-        : Math.max(Number(lb?.total_seconds || 0), musicStats.totalSeconds);
-    const totalPlays =
-      typeof overrides?.total_plays === 'number'
-        ? Math.max(0, Math.floor(overrides.total_plays))
-        : Math.max(Number(lb?.total_plays || 0), musicStats.totalPlays);
+    const { totalSeconds, totalPlays } = mergeListeningStats(lb, musicHistory, overrides);
 
     const replyTarget = replyRes.data as { id: string; display_name: string; content: string } | null;
 
