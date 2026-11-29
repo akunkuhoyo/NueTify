@@ -555,6 +555,7 @@ return true
         super.onDestroy()
     }
 
+    private data class AudioCandidate(val url: String, val mimeType: String, val userAgent: String, val source: String)
     inner class NativeBridge {
         @JavascriptInterface
         fun getOfflineTracks(): String {
@@ -605,68 +606,249 @@ return true
                 false
             }
         }
-        private fun extractDirectAudioStream(videoId: String): Pair<String, String>? {
-val endpoint = "https://" + "www.youtube.com/youtubei/v1/player?prettyPrint=false"
-val clients = listOf(
-mapOf("name" to "ANDROID_VR", "version" to "1.60.19", "ua" to "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip", "sdk" to 32),
-mapOf("name" to "IOS", "version" to "19.45.4", "ua" to "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)", "model" to "iPhone16,2"),
-mapOf("name" to "ANDROID", "version" to "19.45.38", "ua" to "com.google.android.youtube/19.45.38 (Linux; U; Android 14) gzip", "sdk" to 34)
-)
-for (c in clients) {
-try {
-val cName = c["name"] as String
-val cVer = c["version"] as String
-val cUa = c["ua"] as String
-val clientJson = JSONObject().apply {
-put("clientName", cName)
-put("clientVersion", cVer)
-put("hl", "en")
-put("gl", "US")
-(c["sdk"] as? Int)?.let { put("androidSdkVersion", it) }
-(c["model"] as? String)?.let { put("deviceModel", it) }
-}
-val payload = JSONObject().apply {
-put("videoId", videoId)
-put("context", JSONObject().put("client", clientJson))
-put("contentCheckOk", true)
-put("racyCheckOk", true)
-}.toString()
-val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-requestMethod = "POST"
-connectTimeout = 15000
-readTimeout = 15000
-doOutput = true
-setRequestProperty("Content-Type", "application/json")
-setRequestProperty("User-Agent", cUa)
-}
-OutputStreamWriter(conn.outputStream, "UTF-8").use { it.write(payload) }
-if (conn.responseCode !in 200..299) {
-conn.disconnect()
-continue
-}
-val respText = conn.inputStream.bufferedReader().use { it.readText() }
-conn.disconnect()
-val streamingData = JSONObject(respText).optJSONObject("streamingData") ?: continue
-val candidates = mutableListOf<Triple<String, String, Int>>()
-for (arrKey in listOf("adaptiveFormats", "formats")) {
-val arr = streamingData.optJSONArray(arrKey) ?: continue
-for (i in 0 until arr.length()) {
-val f = arr.optJSONObject(i) ?: continue
-val u = f.optString("url", "")
-val m = f.optString("mimeType", "")
-if (u.isNotEmpty() && m.startsWith("audio/")) {
-candidates.add(Triple(u, m.substringBefore(";").trim(), f.optInt("bitrate", 0)))
-}
-}
-}
-val bestMp4 = candidates.filter { it.second.startsWith("audio/mp4") }.maxByOrNull { it.third }
-val bestWebm = candidates.filter { it.second.startsWith("audio/webm") }.maxByOrNull { it.third }
-val chosen = bestMp4 ?: bestWebm ?: candidates.maxByOrNull { it.third }
-if (chosen != null) return Pair(chosen.first, chosen.second)
-} catch (_: Throwable) {}
-}
-return null
-}
+    
+        private fun extractInnertubeCandidates(videoId: String): List<AudioCandidate> {
+            val candidates = mutableListOf<AudioCandidate>()
+        val endpoint = "https://" + "www.youtube.com/youtubei/v1/player?prettyPrint=false"
+            val clients = listOf(
+                JSONObject().apply {
+                    put("source", "ANDROID_VR")
+                    put("clientId", "28")
+                    put("clientVersion", "1.60.19")
+                    put("userAgent", "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip")
+                    put("clientObj", JSONObject().apply {
+                        put("clientName", "ANDROID_VR")
+                        put("clientVersion", "1.60.19")
+                        put("deviceMake", "Oculus")
+                        put("deviceModel", "Quest 3")
+                        put("osName", "Android")
+                        put("osVersion", "12L")
+                        put("androidSdkVersion", 32)
+                        put("hl", "en")
+                        put("gl", "US")
+                    })
+                },
+                JSONObject().apply {
+                    put("source", "ANDROID_MUSIC")
+                    put("clientId", "21")
+                    put("clientVersion", "7.27.52")
+                    put("userAgent", "com.google.android.apps.youtube.music/7.27.52 (Linux; U; Android 14) gzip")
+                    put("clientObj", JSONObject().apply {
+                        put("clientName", "ANDROID_MUSIC")
+                        put("clientVersion", "7.27.52")
+                        put("osName", "Android")
+                        put("osVersion", "14")
+                        put("androidSdkVersion", 34)
+                        put("hl", "en")
+                        put("gl", "US")
+                    })
+                },
+                JSONObject().apply {
+                    put("source", "IOS")
+                    put("clientId", "5")
+                    put("clientVersion", "19.45.4")
+                    put("userAgent", "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)")
+                    put("clientObj", JSONObject().apply {
+                        put("clientName", "IOS")
+                        put("clientVersion", "19.45.4")
+                        put("deviceMake", "Apple")
+                        put("deviceModel", "iPhone16,2")
+                        put("osName", "iPhone")
+                        put("osVersion", "18.1.0.22B83")
+                        put("hl", "en")
+                        put("gl", "US")
+                    })
+                },
+                JSONObject().apply {
+                    put("source", "ANDROID")
+                    put("clientId", "3")
+                    put("clientVersion", "19.45.38")
+                    put("userAgent", "com.google.android.youtube/19.45.38 (Linux; U; Android 14) gzip")
+                    put("clientObj", JSONObject().apply {
+                        put("clientName", "ANDROID")
+                        put("clientVersion", "19.45.38")
+                        put("osName", "Android")
+                        put("osVersion", "14")
+                        put("androidSdkVersion", 34)
+                        put("hl", "en")
+                        put("gl", "US")
+                    })
+                }
+            )
+
+            for (cfg in clients) {
+                var conn: java.net.HttpURLConnection? = null
+                try {
+                    val source = cfg.getString("source")
+                    val clientId = cfg.getString("clientId")
+                    val clientVersion = cfg.getString("clientVersion")
+                    val ua = cfg.getString("userAgent")
+                    val body = JSONObject().apply {
+                        put("videoId", videoId)
+                        put("context", JSONObject().put("client", cfg.getJSONObject("clientObj")))
+                        put("contentCheckOk", true)
+                        put("racyCheckOk", true)
+                    }
+                    conn = (java.net.URL(endpoint).openConnection() as java.net.HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        doOutput = true
+                        connectTimeout = 8000
+                        readTimeout = 10000
+                        setRequestProperty("Content-Type", "application/json")
+                        setRequestProperty("User-Agent", ua)
+                        setRequestProperty("X-YouTube-Client-Name", clientId)
+                        setRequestProperty("X-YouTube-Client-Version", clientVersion)
+                    }
+                    conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                    if (conn.responseCode in 200..299) {
+                        val jsonStr = conn.inputStream.bufferedReader().use { it.readText() }
+                        val json = JSONObject(jsonStr)
+                        val formats = json.optJSONObject("streamingData")?.optJSONArray("adaptiveFormats")
+                        if (formats != null) {
+                            var bestMp4Url: String? = null
+                            var bestMp4Mime = "audio/mp4"
+                            var bestMp4Bitrate = -1
+                            var bestWebmUrl: String? = null
+                            var bestWebmMime = "audio/webm"
+                            var bestWebmBitrate = -1
+                            for (i in 0 until formats.length()) {
+                                val fmt = formats.optJSONObject(i) ?: continue
+                                val mime = fmt.optString("mimeType", "")
+                                if (!mime.startsWith("audio/")) continue
+                                val url = fmt.optString("url", "")
+                                if (url.isBlank()) continue
+                                val bitrate = fmt.optInt("bitrate", 0)
+                                if (mime.contains("audio/mp4", ignoreCase = true) && bitrate > bestMp4Bitrate) {
+                                    bestMp4Bitrate = bitrate
+                                    bestMp4Url = url
+                                    bestMp4Mime = mime
+                                } else if (mime.contains("audio/webm", ignoreCase = true) && bitrate > bestWebmBitrate) {
+                                    bestWebmBitrate = bitrate
+                                    bestWebmUrl = url
+                                    bestWebmMime = mime
+                                }
+                            }
+                            if (!bestMp4Url.isNullOrBlank()) {
+                                candidates.add(AudioCandidate(bestMp4Url, bestMp4Mime, ua, source))
+                            } else if (!bestWebmUrl.isNullOrBlank()) {
+                                candidates.add(AudioCandidate(bestWebmUrl, bestWebmMime, ua, source))
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    conn?.disconnect()
+                }
+            }
+            return candidates
+        }
+
+        private fun extractPublicFallbackCandidates(videoId: String): List<AudioCandidate> {
+            val candidates = mutableListOf<AudioCandidate>()
+            val chromeUa = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+            val invidiousHosts = listOf("inv.nadeko.net", "invidious.nerdvpn.de", "yewtu.be")
+            for (host in invidiousHosts) {
+                var conn: java.net.HttpURLConnection? = null
+                try {
+                    val apiUrl = "https://$host/api/v1/videos/$videoId"
+                    conn = (java.net.URL(apiUrl).openConnection() as java.net.HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 7000
+                        readTimeout = 9000
+                        setRequestProperty("User-Agent", chromeUa)
+                    }
+                    if (conn.responseCode in 200..299) {
+                        val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                        val formats = json.optJSONArray("adaptiveFormats")
+                        if (formats != null) {
+                            var bestMp4Url: String? = null
+                            var bestMp4Mime = "audio/mp4"
+                            var bestMp4Bitrate = -1
+                            var bestWebmUrl: String? = null
+                            var bestWebmMime = "audio/webm"
+                            var bestWebmBitrate = -1
+                            for (i in 0 until formats.length()) {
+                                val fmt = formats.optJSONObject(i) ?: continue
+                                val type = fmt.optString("type", "")
+                                if (!type.startsWith("audio/")) continue
+                                val url = fmt.optString("url", "")
+                                if (url.isBlank()) continue
+                                val bitrate = fmt.optString("bitrate", "0").toIntOrNull() ?: fmt.optInt("bitrate", 0)
+                                if (type.contains("audio/mp4", ignoreCase = true) && bitrate > bestMp4Bitrate) {
+                                    bestMp4Bitrate = bitrate
+                                    bestMp4Url = url
+                                    bestMp4Mime = type
+                                } else if (type.contains("audio/webm", ignoreCase = true) && bitrate > bestWebmBitrate) {
+                                    bestWebmBitrate = bitrate
+                                    bestWebmUrl = url
+                                    bestWebmMime = type
+                                }
+                            }
+                            if (!bestMp4Url.isNullOrBlank()) {
+                                candidates.add(AudioCandidate(bestMp4Url, bestMp4Mime, chromeUa, "invidious:$host"))
+                            } else if (!bestWebmUrl.isNullOrBlank()) {
+                                candidates.add(AudioCandidate(bestWebmUrl, bestWebmMime, chromeUa, "invidious:$host"))
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    conn?.disconnect()
+                }
+            }
+
+            val pipedHosts = listOf("pipedapi.kavin.rocks", "api.piped.private.coffee")
+            for (host in pipedHosts) {
+                var conn: java.net.HttpURLConnection? = null
+                try {
+                    val apiUrl = "https://$host/streams/$videoId"
+                    conn = (java.net.URL(apiUrl).openConnection() as java.net.HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 7000
+                        readTimeout = 9000
+                        setRequestProperty("User-Agent", chromeUa)
+                    }
+                    if (conn.responseCode in 200..299) {
+                        val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                        val streams = json.optJSONArray("audioStreams")
+                        if (streams != null) {
+                            var bestMp4Url: String? = null
+                            var bestMp4Mime = "audio/mp4"
+                            var bestMp4Bitrate = -1
+                            var bestOtherUrl: String? = null
+                            var bestOtherMime = "audio/webm"
+                            var bestOtherBitrate = -1
+                            for (i in 0 until streams.length()) {
+                                val st = streams.optJSONObject(i) ?: continue
+                                val url = st.optString("url", "")
+                                if (url.isBlank()) continue
+                                val mime = st.optString("mimeType", "audio/mp4")
+                                val bitrate = st.optInt("bitrate", 0)
+                                if ((mime.contains("mp4", ignoreCase = true) || mime.contains("m4a", ignoreCase = true)) && bitrate > bestMp4Bitrate) {
+                                    bestMp4Bitrate = bitrate
+                                    bestMp4Url = url
+                                    bestMp4Mime = mime
+                                } else if (bitrate > bestOtherBitrate) {
+                                    bestOtherBitrate = bitrate
+                                    bestOtherUrl = url
+                                    bestOtherMime = mime
+                                }
+                            }
+                            if (!bestMp4Url.isNullOrBlank()) {
+                                candidates.add(AudioCandidate(bestMp4Url, bestMp4Mime, chromeUa, "piped:$host"))
+                            } else if (!bestOtherUrl.isNullOrBlank()) {
+                                candidates.add(AudioCandidate(bestOtherUrl, bestOtherMime, chromeUa, "piped:$host"))
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    conn?.disconnect()
+                }
+            }
+            return candidates
+        }
+        
 
         @JavascriptInterface
         fun downloadTrack(
@@ -695,59 +877,101 @@ return null
                         notifyProgress(0, "error", "Gagal mengunduh lagu")
                         return@Thread
                     }
-                  notifyProgress(2, "downloading", "Mencari sumber audio...")
-val directStream = extractDirectAudioStream(videoId)
-val downloadUrl = directStream?.first ?: ("https://" + "nuetify.vercel.app/api/music/download?videoId=" + URLEncoder.encode(videoId, "UTF-8") + "&title=" + URLEncoder.encode(title, "UTF-8") + "&artist=" + URLEncoder.encode(artist, "UTF-8"))
-notifyProgress(8, "downloading", "Mengunduh audio...")
-                    val conn = (java.net.URL(downloadUrl).openConnection() as java.net.HttpURLConnection).apply {
-                        connectTimeout = 20000
-                        readTimeout = 60000
-                        instanceFollowRedirects = true
-                        requestMethod = "GET"
-setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
-                    }
-                    val code = conn.responseCode
-                    if (code !in 200..299) {
-                        conn.disconnect()
-                        notifyProgress(0, "error", "Gagal mengunduh lagu")
-                        return@Thread
-                    }
-                  val contentType = (conn.contentType ?: "").ifBlank { directStream?.second ?: "" }
-val ext = if (contentType.contains("webm", ignoreCase = true)) "webm" else "m4a"
-val rawLen = conn.contentLengthLong.let { if (it > 0L) it else conn.contentLength.toLong() }
-val totalBytes = if (rawLen > 0L) rawLen else maxOf(2_500_000L, durationSec.toLong() * 18_000L)
-                    val audioDir = File(filesDir, "offline_audio").apply { mkdirs() }
-                    val targetFile = File(audioDir, "$safeId.$ext")
-                    internalFile = targetFile
+                notifyProgress(2, "downloading", "Mencari sumber audio...")
+                val errors = mutableListOf<String>()
+                var downloadedExt = "m4a"
+                var downloadedFile: File? = null
+                val chromeUa = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
-                    conn.inputStream.use { input ->
-                        java.io.FileOutputStream(targetFile).use { output ->
-                            val buf = ByteArray(16384)
-                            var downloaded = 0L
-                          var lastPct = 8
-var lastNotifyMs = 0L
-while (true) {
-val read = input.read(buf)
-if (read == -1) break
-output.write(buf, 0, read)
-downloaded += read
-val pct = (8 + ((downloaded * 84L) / totalBytes).toInt()).coerceIn(8, 92)
-val now = System.currentTimeMillis()
-if (pct != lastPct && (pct - lastPct >= 2 || now - lastNotifyMs >= 200L || pct == 92)) {
-lastPct = pct
-lastNotifyMs = now
-notifyProgress(pct, "downloading", "Mengunduh... $pct%")
-}
+                fun tryDownloadList(candidates: List<AudioCandidate>): Boolean {
+                    for (candidate in candidates) {
+                        var conn: java.net.HttpURLConnection? = null
+                        try {
+                            conn = (java.net.URL(candidate.url).openConnection() as java.net.HttpURLConnection).apply {
+                                requestMethod = "GET"
+                                setRequestProperty("User-Agent", candidate.userAgent)
+                                setRequestProperty("Accept", "*/*")
+                                setRequestProperty("Accept-Encoding", "identity")
+                                connectTimeout = 15000
+                                readTimeout = 45000
+                                instanceFollowRedirects = true
                             }
-                            output.flush()
+                            val code = conn.responseCode
+                            if (code !in 200..299) {
+                                errors.add("${candidate.source}:$code")
+                                conn.disconnect()
+                                continue
+                            }
+                            val respType = conn.contentType ?: ""
+                            if (respType.contains("text/html", ignoreCase = true) || respType.contains("application/json", ignoreCase = true)) {
+                                errors.add("${candidate.source}:badtype")
+                                conn.disconnect()
+                                continue
+                            }
+                            val contentType = respType.ifBlank { candidate.mimeType }
+                            val ext = if (contentType.contains("webm", ignoreCase = true)) "webm" else "m4a"
+                            val rawLen = conn.contentLengthLong.let { if (it > 0L) it else conn.contentLength.toLong() }
+                            val totalBytes = if (rawLen > 0L) rawLen else maxOf(2_500_000L, durationSec.toLong() * 18_000L)
+                            val audioDir = File(filesDir, "offline_audio").apply { mkdirs() }
+                            val candidateFile = File(audioDir, "$safeId.$ext")
+                            internalFile = candidateFile
+                            notifyProgress(10, "downloading", "Mengunduh audio...")
+                            conn.inputStream.use { input ->
+                                java.io.FileOutputStream(candidateFile).use { output ->
+                                    val buf = ByteArray(16384)
+                                    var downloaded = 0L
+                                    var lastPct = 10
+                                    var lastNotifyMs = 0L
+                                    while (true) {
+                                        val read = input.read(buf)
+                                        if (read == -1) break
+                                        output.write(buf, 0, read)
+                                        downloaded += read
+                                        val pct = (10 + ((downloaded * 82L) / totalBytes).toInt()).coerceIn(10, 92)
+                                        val now = System.currentTimeMillis()
+                                        if (pct != lastPct && (pct - lastPct >= 2 || now - lastNotifyMs >= 200L || pct == 92)) {
+                                            lastPct = pct
+                                            lastNotifyMs = now
+                                            notifyProgress(pct, "downloading", "Mengunduh... $pct%")
+                                        }
+                                    }
+                                    output.flush()
+                                }
+                            }
+                            conn.disconnect()
+                            if (!candidateFile.exists() || candidateFile.length() <= 10_000L) {
+                                candidateFile.delete()
+                                errors.add("${candidate.source}:small")
+                                continue
+                            }
+                            downloadedExt = ext
+                            downloadedFile = candidateFile
+                            return true
+                        } catch (e: Exception) {
+                            conn?.disconnect()
+                            errors.add("${candidate.source}:${e.javaClass.simpleName}")
+                            continue
                         }
                     }
-                    conn.disconnect()
+                    return false
+                }
 
-                   if (!targetFile.exists() || targetFile.length() <= 10_000L) {
-targetFile.delete()
-throw IllegalStateException("File audio kosong")
-}
+                var downloadSuccess = tryDownloadList(extractInnertubeCandidates(videoId))
+                if (!downloadSuccess) {
+                    val proxyUrl = "https://" + "nuetify.vercel.app/api/music/download?videoId=" +
+                        URLEncoder.encode(videoId, "UTF-8") +
+                        "&title=" + URLEncoder.encode(title, "UTF-8") +
+                        "&artist=" + URLEncoder.encode(artist, "UTF-8")
+                    val fallbackCandidates = extractPublicFallbackCandidates(videoId) +
+                        AudioCandidate(proxyUrl, "audio/mp4", chromeUa, "proxy")
+                    downloadSuccess = tryDownloadList(fallbackCandidates)
+                }
+                if (!downloadSuccess || downloadedFile == null) {
+                    throw IllegalStateException("Gagal mengunduh (${errors.take(4).joinToString(", ")})")
+                }
+                val ext = downloadedExt
+                val targetFile = downloadedFile!!
+                    
 notifyProgress(95, "downloading", "Menyimpan ke Download/NueTify...")
 
                     val rawLabel = if (artist.isNotBlank() && title.isNotBlank()) {
