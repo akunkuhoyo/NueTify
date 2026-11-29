@@ -119,6 +119,11 @@ export interface DownloadedTrack {
 }
 
 export interface TrackDownloadProgress {
+  videoId: string;
+title: string;
+artist: string;
+thumbnail: string;
+duration: number;
   percent: number;
   status: 'downloading' | 'done' | 'error';
   message?: string;
@@ -131,6 +136,7 @@ interface MusicContextValue {
   downloadTrack: (track: Track) => void;
   deleteDownloadedTrack: (videoId: string) => void;
   refreshDownloadedTracks: () => void;
+  dismissDownloadProgress: (videoId: string) => void;
   // Navigation
   activeTab: NavTab;
   setActiveTab: (tab: NavTab) => void;
@@ -360,11 +366,11 @@ syncMusicData({ settings, playlists, likedTracks, history, searchHistory, savedC
     [downloadedTracks]
   );
 
-  const downloadTrack = useCallback((track: Track) => {
+  const dismissDownloadProgress = useCallback((videoId: string) => { setDownloadProgress((prev) => { const next = { ...prev }; delete next[videoId]; return next; }); }, []); const downloadTrack = useCallback((track: Track) => { const artistName = (Array.isArray(track.artists) && track.artists.length > 0 ? track.artists.map((a) => a.name).filter(Boolean).join(', ') : (track as any).artist) || 'Unknown Artist'; const durSec = Math.round(Number(track.duration || (track as any).durationSec || 0) || 0); setDownloadProgress((prev) => ({ ...prev, [track.videoId]: { videoId: track.videoId, title: track.title || 'Unknown Title', artist: artistName, thumbnail: track.thumbnail || '', duration: durSec, percent: 2, status: 'downloading', message: 'Menyiapkan unduhan...' } }));
     if (typeof window === 'undefined') return;
     const native = (window as any).NueTifyNative;
     if (native?.downloadTrack) {
-      native.downloadTrack(JSON.stringify(track));
+      native.downloadTrack(track.videoId, track.title || '', artistName, track.thumbnail || '', durSec); } else { (async () => { try { const res = await fetch('/api/music/download?videoId=' + encodeURIComponent(track.videoId) + '&title=' + encodeURIComponent(track.title || '') + '&artist=' + encodeURIComponent(artistName)); if (!res.ok) { let errMsg = 'Gagal mengunduh (' + res.status + ')'; try { const errJson = await res.json(); if (errJson?.error || errJson?.message) errMsg = String(errJson.error || errJson.message); } catch {} setDownloadProgress((prev) => ({ ...prev, [track.videoId]: { videoId: track.videoId, title: track.title || 'Unknown Title', artist: artistName, thumbnail: track.thumbnail || '', duration: durSec, percent: 0, status: 'error', message: errMsg } })); return; } const contentLength = Number(res.headers.get('content-length') || 0) || 3_000_000; const reader = res.body?.getReader(); const chunks: Uint8Array[] = []; let received = 0; if (reader) { while (true) { const { done, value } = await reader.read(); if (done) break; if (value) { chunks.push(value); received += value.byteLength; const pct = Math.min(95, Math.max(8, Math.round(8 + (received / contentLength) * 87))); setDownloadProgress((prev) => ({ ...prev, [track.videoId]: { videoId: track.videoId, title: track.title || 'Unknown Title', artist: artistName, thumbnail: track.thumbnail || '', duration: durSec, percent: pct, status: 'downloading', message: 'Mengunduh audio...' } })); } } } else { const buf = await res.arrayBuffer(); chunks.push(new Uint8Array(buf)); } const blob = new Blob(chunks as BlobPart[], { type: res.headers.get('content-type') || 'audio/mp4' }); try { if (typeof caches !== 'undefined') { const cache = await caches.open('nuetify-offline-audio-v1'); await cache.put('/offline-audio/' + track.videoId + '.m4a', new Response(blob, { headers: { 'Content-Type': blob.type || 'audio/mp4', 'Content-Length': String(blob.size) } })); } } catch {} const newEntry: DownloadedTrack = { videoId: track.videoId, title: track.title || 'Unknown Title', artist: artistName, thumbnail: track.thumbnail || '', duration: durSec, fileName: track.videoId + '.m4a', sizeBytes: blob.size, downloadedAt: Date.now() }; const nextList = [newEntry, ...downloadedTracksRef.current.filter((d) => d.videoId !== track.videoId)]; downloadedTracksRef.current = nextList; setDownloadedTracks(nextList); try { localStorage.setItem('nuetify_offline_tracks_v1', JSON.stringify(nextList)); } catch {} setDownloadProgress((prev) => ({ ...prev, [track.videoId]: { videoId: track.videoId, title: track.title || 'Unknown Title', artist: artistName, thumbnail: track.thumbnail || '', duration: durSec, percent: 100, status: 'done', message: 'Siap diputar offline' } })); setTimeout(() => { setDownloadProgress((prev) => { const next = { ...prev }; delete next[track.videoId]; return next; }); }, 2500); } catch (err: any) { setDownloadProgress((prev) => ({ ...prev, [track.videoId]: { videoId: track.videoId, title: track.title || 'Unknown Title', artist: artistName, thumbnail: track.thumbnail || '', duration: durSec, percent: 0, status: 'error', message: err?.message || 'Gagal mengunduh lagu' } })); } })();
     }
   }, []);
 
@@ -393,7 +399,7 @@ syncMusicData({ settings, playlists, likedTracks, history, searchHistory, savedC
     ) => {
       setDownloadProgress((prev) => ({
         ...prev,
-        [videoId]: { percent: pct, status, message: msg },
+        [videoId]: { videoId, title: prev[videoId]?.title || 'Unknown Title', artist: prev[videoId]?.artist || 'Unknown Artist', thumbnail: prev[videoId]?.thumbnail || '', duration: prev[videoId]?.duration || 0, percent: pct, status, message: msg },
       }));
       if (status === 'done') {
         refreshDownloadedTracks();
@@ -745,18 +751,14 @@ syncMusicData({ settings, playlists, likedTracks, history, searchHistory, savedC
     let cancelled = false;
     lastLoadedVideoIdRef.current = currentTrack.videoId;
 
-    const offlineHit =
-      typeof window !== 'undefined' && (window as any).NueTifyNative
-        ? downloadedTracksRef.current.find((d) => d.videoId === currentTrack.videoId)
-        : undefined;
+    const offlineHit = typeof window !== 'undefined' ? downloadedTracksRef.current.find((d) => d.videoId === currentTrack.videoId) : undefined;
 
     if (offlineHit && offlineAudioRef.current) {
       isUsingOfflineAudioRef.current = true;
       try {
         ytPlayerRef.current?.pauseVideo?.();
       } catch {}
-      offlineAudioRef.current.src = '/offline-audio/' + offlineHit.fileName;
-      offlineAudioRef.current.play().catch(() => {});
+      if ((window as any).NueTifyNative) { offlineAudioRef.current.src = '/offline-audio/' + offlineHit.fileName; offlineAudioRef.current.play().catch(() => {}); } else if (typeof caches !== 'undefined') { caches.open('nuetify-offline-audio-v1').then((c) => c.match('/offline-audio/' + offlineHit.fileName)).then((resp) => { if (cancelled || !resp || !offlineAudioRef.current) return; return resp.blob().then((blob) => { if (cancelled || !offlineAudioRef.current) return; offlineAudioRef.current.src = URL.createObjectURL(blob); offlineAudioRef.current.play().catch(() => {}); }); }).catch(() => {}); }
     } else {
       isUsingOfflineAudioRef.current = false;
       if (offlineAudioRef.current) {
@@ -1893,7 +1895,7 @@ resumeCheckTimer = window.setTimeout(() => {
       isTrackDownloaded,
       downloadTrack,
       deleteDownloadedTrack,
-      refreshDownloadedTracks,
+      refreshDownloadedTracks, dismissDownloadProgress,
   };
 
   return (
