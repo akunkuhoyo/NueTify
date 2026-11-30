@@ -67,6 +67,13 @@ jobs:
           cp android/app/build/outputs/apk/release/app-release.apk NueTify.apk
           ls -lh NueTify.apk
 
+      - name: Verify Signed APK Integrity
+        run: |
+          BUILD_TOOLS_DIR=$(ls -d ${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/* | sort -V | tail -n 1)
+          echo "Using build-tools: $BUILD_TOOLS_DIR"
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs NueTify.apk
+          "$BUILD_TOOLS_DIR/aapt2" dump badging NueTify.apk | head -n 25
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:

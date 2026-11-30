@@ -1463,10 +1463,14 @@ notifyProgress(95, "downloading", "Menyimpan ke Download/NueTify...")
             ?: activeConn.contentLength.toLong()
         val totalBytes = if (contentLength > 0L) contentLength else 2_800_000L
         val outFile = File(cacheDir, fileName)
-        activeConn.inputStream.use { input ->
-            FileOutputStream(outFile).use { output ->
-                val buffer = ByteArray(16384)
+                val tmpFile = File(cacheDir, "$fileName.tmp")
+                if (tmpFile.exists()) tmpFile.delete()
+                if (outFile.exists()) outFile.delete()
                 var bytesRead = 0L
+        activeConn.inputStream.use { input ->
+            FileOutputStream(tmpFile).use { output ->
+                val buffer = ByteArray(16384)
+                // var bytesRead = 0L
                 var lastUpdate = 0L
                 while (true) {
                     val read = input.read(buffer)
@@ -1484,6 +1488,20 @@ notifyProgress(95, "downloading", "Menyimpan ke Download/NueTify...")
             }
         }
         activeConn.disconnect()
+            if (contentLength > 0L && bytesRead < contentLength) {
+                tmpFile.delete()
+                throw Exception("Unduhan tidak lengkap")
+            }
+            val header = ByteArray(2)
+            val headerRead = tmpFile.inputStream().use { it.read(header) }
+            if (headerRead < 2 || header[0] != 0x50.toByte() || header[1] != 0x4B.toByte()) {
+                tmpFile.delete()
+                throw Exception("File APK tidak valid (header bukan PK)")
+            }
+            if (!tmpFile.renameTo(outFile)) {
+                tmpFile.copyTo(outFile, overwrite = true)
+                tmpFile.delete()
+            }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
