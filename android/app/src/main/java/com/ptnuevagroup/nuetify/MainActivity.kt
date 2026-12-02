@@ -63,7 +63,7 @@ class BackgroundWebView(context: Context) : WebView(context) {
 
 class MainActivity : AppCompatActivity() {
 
-    private val appUrl = "https://nuetify.vercel.app/"
+    private val appUrl = "https://nuetify.netlify.app/"
     private var triedOfflineCacheFallback = false
     private var showingFallbackScreen = false
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -270,7 +270,7 @@ if (host.contains("accounts.google.com") || uri.toString().contains("/auth/v1/au
 launchExternalBrowser(uri)
 return true
 }
-if (host != "nuetify.vercel.app" && !host.endsWith(".nuetify.vercel.app")) {
+if (host != "nuetify.netlify.app" && !host.endsWith(".nuetify.netlify.app")) {
 openExternalUri(uri)
 return true
 }
@@ -278,9 +278,10 @@ return true
                 }
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
-                    if (url?.startsWith("https://nuetify.vercel.app") == true) {
+                    if (url?.startsWith("https://nuetify.netlify.app") == true) {
                         triedOfflineCacheFallback = false
                         showingFallbackScreen = false
+view?.evaluateJavascript("(function(){document.querySelectorAll('[id*=\"netlify\" i],[class*=\"netlify\" i],iframe[src*=\"netlify\" i]').forEach(function(e){e.remove();});})()", null)
                     }
                 }
 
@@ -376,7 +377,7 @@ return true
         if (intent?.data?.scheme == "nuetify") {
             handleAuthDeepLink(intent)
         } else {
-            webView.loadUrl("https://nuetify.vercel.app/")
+            webView.loadUrl("https://nuetify.netlify.app/")
         }
         try {
             val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -538,7 +539,7 @@ return true
             val fragment = uri.encodedFragment
             val query = uri.encodedQuery
             val targetUrl = buildString {
-                append("https://nuetify.vercel.app/")
+                append("https://nuetify.netlify.app/")
                 if (!query.isNullOrBlank()) append("?").append(query)
                 if (!fragment.isNullOrBlank()) append("#").append(fragment)
             }
@@ -1106,7 +1107,7 @@ return true
 
                 downloadSuccess = tryDownloadList(extractInnertubeCandidates(videoId))
                 if (!downloadSuccess) {
-                    val proxyUrl = "https://" + "nuetify.vercel.app/api/music/download?videoId=" +
+                    val proxyUrl = "https://" + "nuetify.netlify.app/api/music/download?videoId=" +
                         URLEncoder.encode(videoId, "UTF-8") +
                         "&title=" + URLEncoder.encode(title, "UTF-8") +
                         "&artist=" + URLEncoder.encode(artist, "UTF-8")
