@@ -369,7 +369,7 @@ class MusicForegroundService : Service() {
 
     private fun checkForAppUpdate() {
         try {
-            val conn = java.net.URL("https://" + "nuetify.vercel.app/api/app-release").openConnection() as java.net.HttpURLConnection
+            val conn = java.net.URL("https://" + "nuetify.netlify.app/api/app-release").openConnection() as java.net.HttpURLConnection
             conn.requestMethod = "GET"
             conn.connectTimeout = 10000
             conn.readTimeout = 10000
