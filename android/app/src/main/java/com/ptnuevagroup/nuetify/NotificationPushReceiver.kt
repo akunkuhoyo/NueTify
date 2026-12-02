@@ -41,7 +41,7 @@ class NotificationPushReceiver : BroadcastReceiver() {
 
         fun pollSync(context: Context) {
             try {
-                val endpoint = listOf("https:", "", "nuetify.vercel.app", "api", "notifications", "latest").joinToString("/")
+                val endpoint = listOf("https:", "", "nuetify.netlify.app", "api", "notifications", "latest").joinToString("/")
                 val conn = URL(endpoint).openConnection() as HttpURLConnection
                 conn.connectTimeout = 8000
                 conn.readTimeout = 8000
